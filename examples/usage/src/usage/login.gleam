@@ -1,10 +1,10 @@
 //// Configurations for the servers people run.
 
+// snips-start: login
 import waldo/config.{
   type Config, Account, CaCertificateFile, Config, Password, Required,
 }
 
-// snips-start: login
 /// TigerVNC, x11vnc or QEMU with a VNC password, TLS when offered.
 pub fn vnc_password(host: String, password: String) -> Config {
   Config(..config.new(host), credentials: Password(password))

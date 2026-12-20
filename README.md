@@ -13,15 +13,25 @@ gleam add waldo
 
 <!-- snips: examples/usage/src/usage/tour.gleam#tour -->
 ```gleam
-/// Clicks into a window, types a line and returns the screen as a PNG.
+import gleam/result
+import waldo
+import waldo/config.{type Config}
+import waldo/error.{type Error}
+import waldo/image
+
+/// Clicks into a window, types a line and returns the screen as a PNG. The
+/// connection is closed whether or not the steps succeed.
 pub fn tour(config: Config) -> Result(BitArray, Error) {
   use desktop <- result.try(waldo.connect(config))
-  use _ <- result.try(waldo.click(desktop, 120, 100))
-  use _ <- result.try(waldo.type_text(desktop, "echo hello\n"))
-  use _ <- result.try(waldo.press(desktop, "ctrl+l"))
-  use screen <- result.try(waldo.screenshot(desktop))
+  let outcome = {
+    use _ <- result.try(waldo.click(desktop, 120, 100))
+    use _ <- result.try(waldo.type_text(desktop, "echo hello\n"))
+    use _ <- result.try(waldo.press(desktop, "ctrl+l"))
+    use screen <- result.try(waldo.screenshot(desktop))
+    Ok(image.to_png(screen))
+  }
   waldo.close(desktop)
-  Ok(image.to_png(screen))
+  outcome
 }
 ```
 
@@ -63,6 +73,10 @@ checking the server. `Required(SystemCertificates)` or
 
 <!-- snips: examples/usage/src/usage/login.gleam#login -->
 ```gleam
+import waldo/config.{
+  type Config, Account, CaCertificateFile, Config, Password, Required,
+}
+
 /// TigerVNC, x11vnc or QEMU with a VNC password, TLS when offered.
 pub fn vnc_password(host: String, password: String) -> Config {
   Config(..config.new(host), credentials: Password(password))
@@ -96,6 +110,13 @@ put it in a supervision tree; it reconnects by itself with backoff:
 
 <!-- snips: examples/usage/src/usage/supervised.gleam#supervised -->
 ```gleam
+import gleam/erlang/process
+import gleam/otp/actor
+import gleam/otp/static_supervisor as supervisor
+import waldo
+import waldo/config.{type Config}
+import waldo/event.{type Event}
+
 /// Starts a supervisor holding one connection and returns its handle, which
 /// keeps working across reconnects. `events` receives what the connection
 /// reports, `Disconnected` and `Reconnected` included.

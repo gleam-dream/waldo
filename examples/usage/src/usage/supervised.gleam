@@ -1,5 +1,6 @@
 //// A long-lived connection in a supervision tree.
 
+// snips-start: supervised
 import gleam/erlang/process
 import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
@@ -7,7 +8,6 @@ import waldo
 import waldo/config.{type Config}
 import waldo/event.{type Event}
 
-// snips-start: supervised
 /// Starts a supervisor holding one connection and returns its handle, which
 /// keeps working across reconnects. `events` receives what the connection
 /// reports, `Disconnected` and `Reconnected` included.
