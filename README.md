@@ -9,27 +9,23 @@ you are not.
 gleam add waldo
 ```
 
+<!-- prettier-ignore-start -->
+
+<!-- snips: examples/usage/src/usage/tour.gleam#tour -->
 ```gleam
-import gleam/erlang/process
-import waldo
-import waldo/config.{Config, Password}
-import waldo/image
-
-pub fn main() {
-  let config =
-    Config(..config.new("10.0.0.5"), credentials: Password("secret"))
-  let assert Ok(desktop) = waldo.connect(config)
-
-  let assert Ok(screen) = waldo.screenshot(desktop)
-  let _png = image.to_png(screen)
-
-  let assert Ok(Nil) = waldo.click(desktop, 120, 300)
-  let assert Ok(Nil) = waldo.type_text(desktop, "hello\n")
-  let assert Ok(Nil) = waldo.press(desktop, "ctrl+s")
-
+/// Clicks into a window, types a line and returns the screen as a PNG.
+pub fn tour(config: Config) -> Result(BitArray, Error) {
+  use desktop <- result.try(waldo.connect(config))
+  use _ <- result.try(waldo.click(desktop, 120, 100))
+  use _ <- result.try(waldo.type_text(desktop, "echo hello\n"))
+  use _ <- result.try(waldo.press(desktop, "ctrl+l"))
+  use screen <- result.try(waldo.screenshot(desktop))
   waldo.close(desktop)
+  Ok(image.to_png(screen))
 }
 ```
+
+<!-- prettier-ignore-end -->
 
 ## What it does
 
@@ -63,25 +59,70 @@ checking the server. `Required(SystemCertificates)` or
 `Required(CaCertificateFile(path))` insists on a verified X.509 server;
 `Required(Unverified)` accepts anonymous TLS; `Disabled` never uses TLS.
 
+<!-- prettier-ignore-start -->
+
+<!-- snips: examples/usage/src/usage/login.gleam#login -->
+```gleam
+/// TigerVNC, x11vnc or QEMU with a VNC password, TLS when offered.
+pub fn vnc_password(host: String, password: String) -> Config {
+  Config(..config.new(host), credentials: Password(password))
+}
+
+/// macOS Screen Sharing logs in with a user account.
+pub fn screen_sharing(host: String, user: String, password: String) -> Config {
+  Config(..config.new(host), credentials: Account(username: user, password:))
+}
+
+/// A VeNCrypt server whose certificate a private authority signed; anything
+/// else is refused.
+pub fn verified(host: String, password: String, ca_file: String) -> Config {
+  Config(
+    ..config.new(host),
+    credentials: Password(password),
+    encryption: Required(CaCertificateFile(ca_file)),
+  )
+}
+```
+
+<!-- prettier-ignore-end -->
+
 ## Connections and supervision
 
 `connect` starts one process per connection, tied to the caller: it closes
 when the caller exits or the connection drops. For a long-lived connection,
 put it in a supervision tree; it reconnects by itself with backoff:
 
-```gleam
-import gleam/erlang/process
-import gleam/otp/static_supervisor as supervisor
+<!-- prettier-ignore-start -->
 
-let name = process.new_name("desk")
-let assert Ok(_) =
-  supervisor.new(supervisor.OneForOne)
-  |> supervisor.add(waldo.supervised(config, name))
-  |> supervisor.start
-let desktop = waldo.named(name, 10_000)
+<!-- snips: examples/usage/src/usage/supervised.gleam#supervised -->
+```gleam
+/// Starts a supervisor holding one connection and returns its handle, which
+/// keeps working across reconnects. `events` receives what the connection
+/// reports, `Disconnected` and `Reconnected` included.
+pub fn start(
+  config: Config,
+  events: process.Subject(Event),
+) -> Result(waldo.Desktop, actor.StartError) {
+  let name = process.new_name("desktop")
+  let started =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(waldo.supervised(config, name))
+    |> supervisor.start
+  case started {
+    Error(error) -> Error(error)
+    Ok(_) -> {
+      let desktop = waldo.named(name, 10_000)
+      let _ = waldo.subscribe(desktop, events)
+      Ok(desktop)
+    }
+  }
+}
 ```
 
-Subscribe to `waldo/event` events with `waldo.subscribe(desktop, subject)`.
+<!-- prettier-ignore-end -->
+
+Every example in this README is compiled from `examples/usage` and run
+against real VNC servers in CI.
 
 ## Scope
 

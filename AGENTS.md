@@ -10,14 +10,22 @@
 
 ## Validation
 
-- `sh dev/test`: build without warnings, then `gleam test` (codecs, keys, security choice, images). CI runs it, with `nix flake check` and the design gate.
-- `sh dev/live`: builds `test/server` (TigerVNC and x11vnc on Debian), starts six containers on ports 15900 to 15905 and runs `gleam run -m live` against them: every login type, input observed with `xdotool`, clipboard both ways with `xclip`, resize, bell, drops, owner exit and supervised reconnect. Needs Docker; CI runs it as the `Live servers` job.
+- `sh dev/test`: build without warnings, `gleam test` (codecs, keys, security choice, images), then build and test `examples/usage`. CI runs it, with `nix flake check`, the design gate and the README snippet check.
+- `sh dev/live`: builds `test/server` (TigerVNC and x11vnc on Debian), starts six containers on ports 15900 to 15905 and runs `gleam run -m live` against them, then runs the usage examples there: every login type, input observed with `xdotool`, clipboard both ways with `xclip`, resize, bell, drops, owner exit and supervised reconnect. Needs Docker; CI runs it as the `Live servers` job.
 
 ## Constraints
 
 - Protocol rules live in Gleam. `src/waldo_ffi.erl` only binds sockets, TLS, zlib, crypto and binary helpers.
 - Only the connection process touches a socket or a zlib stream. Calls go through `call` in `src/waldo.gleam`, never `process.call`.
 - A behaviour that differs between servers is checked against a real server in `dev/live` before it is claimed.
+
+## README snippets
+
+Keep README Gleam examples in `examples/usage`, inside named `snips-start` / `snips-end` regions, with Prettier ignore ranges around the generated README blocks. Format the source first, then run `nix run .#snips -- --commands deny README.md`. CI runs `nix run .#snips -- --check --commands deny README.md`. Snips checks synchronization; `dev/test` compiles the examples and `dev/live` runs them.
+
+## Commit messages
+
+Use a conventional subject (`type: summary`) and an optional explanatory body. Add no footers or trailers: no `Co-authored-by`, `Signed-off-by` or tool and AI attribution, and no "Generated with" lines in pull request text.
 
 ## Releasing
 

@@ -5,3 +5,5 @@ set -eu
 cd "$(dirname "$0")/.."
 gleam build --warnings-as-errors
 gleam test
+# The README's snippets compile from here.
+(cd examples/usage && gleam build --warnings-as-errors && gleam test)
