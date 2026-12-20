@@ -54,6 +54,15 @@ pub type Info {
   Info(width: Int, height: Int, name: String)
 }
 
+/// How a wait for a still screen ended.
+pub type Stillness {
+  /// No update with pixels arrived for the quiet period.
+  Still
+  /// The screen was still changing when the limit passed, as a clock with
+  /// seconds or a video keeps it; take the screenshot anyway.
+  KeptChanging
+}
+
 pub type Button {
   LeftButton
   MiddleButton
@@ -143,6 +152,37 @@ pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
   call(desktop, session.TakeCapture)
   |> result_map(fn(capture) {
     Image(capture.width, capture.height, native.rgbx_to_rgba(capture.pixels))
+  })
+}
+
+/// Waits until the screen has been still for `quiet` milliseconds, counted
+/// from the later of this call and the last change, for at most `within`
+/// milliseconds. Call it after an action and before a screenshot, so the
+/// screenshot shows the action's finished effect:
+///
+/// ```gleam
+/// use _ <- result.try(waldo.click(desktop, 120, 300))
+/// use _ <- result.try(waldo.wait_until_still(desktop, 300, 5000))
+/// waldo.screenshot(desktop)
+/// ```
+///
+/// The server reports only changes, so a still screen costs no traffic.
+/// Waits longer than the handle's timeout are allowed: this call waits
+/// `within` plus that timeout.
+pub fn wait_until_still(
+  desktop: Desktop,
+  quiet: Int,
+  within: Int,
+) -> Result(Stillness, Error) {
+  call(
+    Desktop(..desktop, timeout: desktop.timeout + int.max(within, 0)),
+    fn(reply) { session.AwaitStill(quiet:, within:, reply:) },
+  )
+  |> result_map(fn(still) {
+    case still {
+      True -> Still
+      False -> KeptChanging
+    }
   })
 }
 

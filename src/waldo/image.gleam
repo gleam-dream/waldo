@@ -5,8 +5,15 @@ import gleam/list
 import waldo/internal/native
 import waldo/internal/protocol/range
 
-/// `pixels` holds `width * height` pixels, row-major, four bytes each:
-/// red, green, blue and alpha (always 255).
+/// `pixels` holds `width * height` pixels, row-major with no padding, four
+/// bytes each: red, green, blue and alpha (always 255). That is the plain
+/// 8-bit RGBA layout image libraries take as raw input, so shrinking or
+/// converting a screenshot belongs to them: for example libvips (the
+/// `image` and `vix` Hex packages) reads it with
+/// `Vix.Vips.Image.new_from_binary(pixels, width, height, 4, :VIPS_FORMAT_UCHAR)`.
+///
+/// A point `#(x, y)` on a copy shrunk to `small_width` by `small_height` is
+/// at `#(x * width / small_width, y * height / small_height)` on the screen.
 pub type Image {
   Image(width: Int, height: Int, pixels: BitArray)
 }

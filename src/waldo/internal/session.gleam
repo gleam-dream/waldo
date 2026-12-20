@@ -30,6 +30,11 @@ pub type Message {
   Subscribe(subscriber: Subject(Event), reply: Subject(Result(Nil, Error)))
   Unsubscribe(subscriber: Subject(Event))
   Close(reply: Subject(Result(Nil, Error)))
+  /// Answer `True` once no update with pixels has arrived for `quiet` ms,
+  /// or `False` after `within` ms.
+  AwaitStill(quiet: Int, within: Int, reply: Subject(Result(Bool, Error)))
+  /// Time to look at the still-screen waits.
+  CheckStill
   /// Re-ask for a full update if update number `updates` was the last one.
   Retry(updates: Int)
   /// Try to connect again after a supervised connection dropped.
@@ -63,6 +68,16 @@ pub type Mode {
   Supervised
 }
 
+/// One caller waiting for a still screen. Times are monotonic milliseconds.
+type Watcher {
+  Watcher(
+    reply: Subject(Result(Bool, Error)),
+    quiet: Int,
+    started: Int,
+    deadline: Int,
+  )
+}
+
 type Phase {
   Idle
   InUpdate(remaining: Int)
@@ -90,7 +105,15 @@ type State {
     /// Whether the first full update has arrived; until then capabilities
     /// such as resizing are unknown.
     ready: Bool,
+    /// Whether a full request for captures is outstanding.
     in_flight: Bool,
+    /// Whether an incremental request for still-screen waits is
+    /// outstanding. The server may hold it until something changes, so no
+    /// capture ever waits on it.
+    watch_pending: Bool,
+    /// When the last update with pixels arrived.
+    last_paint: Int,
+    watchers: List(Watcher),
     /// Whether the update being read carried pixels. Servers answer some
     /// requests with only size or name changes; those do not satisfy a
     /// capture.
@@ -214,6 +237,9 @@ fn login(
           screens: None,
           ready: False,
           in_flight: True,
+          watch_pending: False,
+          last_paint: native.monotonic_ms(),
+          watchers: [],
           painted: False,
           updates: 0,
           retry_at_once: False,
@@ -298,7 +324,8 @@ fn waiting(dormant: Dormant, message: Message) -> actor.Next(Actor, Message) {
             )),
           )
       }
-    FromSocket(_) | Retry(_) -> actor.continue(Waiting(dormant))
+    FromSocket(_) | Retry(_) | CheckStill -> actor.continue(Waiting(dormant))
+    AwaitStill(reply:, ..) -> answer(dormant, reply, unavailable(dormant))
     ProcessDown(process.ProcessDown(pid:, ..)) ->
       actor.continue(Waiting(
         Dormant(
@@ -477,6 +504,28 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
         ),
       )
     Reconnect -> keep(state)
+
+    AwaitStill(quiet, within, reply) -> {
+      let now = native.monotonic_ms()
+      let watcher =
+        Watcher(
+          reply:,
+          quiet: int.max(quiet, 0),
+          started: now,
+          deadline: now + int.max(within, 0),
+        )
+      let state = State(..state, watchers: [watcher, ..state.watchers])
+      process.send_after(
+        state.self,
+        int.min(watcher.quiet, int.max(within, 0)),
+        CheckStill,
+      )
+      case watch(state) {
+        Ok(state) -> keep(state)
+        Error(error) -> fail(state, error)
+      }
+    }
+    CheckStill -> keep(check_still(state))
 
     Retry(updates) ->
       case updates == state.updates && state.in_flight {
@@ -837,10 +886,83 @@ fn resize_status(status: Int) -> String {
 const retry_after = 100
 
 fn finish_update(state: State) -> Result(State, Error) {
-  let state = State(..state, phase: Idle, updates: state.updates + 1)
-  case state.painted {
-    True -> finish_painted_update(State(..state, painted: False))
-    False -> {
+  // Whatever answered, the server has no request of ours held any more: it
+  // merges outstanding requests into the update it sends.
+  let state =
+    State(
+      ..state,
+      phase: Idle,
+      updates: state.updates + 1,
+      watch_pending: False,
+    )
+  let finished = case state.painted {
+    True ->
+      finish_painted_update(
+        State(..state, painted: False, last_paint: native.monotonic_ms()),
+      )
+    False -> finish_pixel_less_update(state)
+  }
+  result_then(finished, watch)
+}
+
+/// Keeps one incremental request outstanding while anyone waits for a
+/// still screen and no other request is.
+fn watch(state: State) -> Result(State, Error) {
+  case state.watchers, state.in_flight || state.watch_pending {
+    [], _ | _, True -> Ok(state)
+    _, False ->
+      case native.send(state.socket, incremental_request(state.framebuffer)) {
+        Ok(Nil) -> Ok(State(..state, watch_pending: True))
+        Error(reason) -> Error(error.Disconnected(reason))
+      }
+  }
+}
+
+/// Answers the waits whose screen has been still for their quiet period
+/// or whose limit has passed, and looks again when the next one is due.
+fn check_still(state: State) -> State {
+  let now = native.monotonic_ms()
+  let remaining =
+    list.filter(state.watchers, fn(watcher) {
+      let since = int.max(watcher.started, state.last_paint)
+      case now - since >= watcher.quiet, now >= watcher.deadline {
+        True, _ -> {
+          process.send(watcher.reply, Ok(True))
+          False
+        }
+        False, True -> {
+          process.send(watcher.reply, Ok(False))
+          False
+        }
+        False, False -> True
+      }
+    })
+  // Monotonic time can be negative, so the earliest due time is an Option.
+  let next =
+    list.fold(remaining, None, fn(next, watcher) {
+      let since = int.max(watcher.started, state.last_paint)
+      let due = int.min(since + watcher.quiet, watcher.deadline)
+      case next {
+        Some(next) if next <= due -> Some(next)
+        _ -> Some(due)
+      }
+    })
+  case next {
+    None -> Nil
+    Some(due) -> {
+      process.send_after(state.self, int.max(due - now, 1), CheckStill)
+      Nil
+    }
+  }
+  State(..state, watchers: remaining)
+}
+
+fn finish_pixel_less_update(state: State) -> Result(State, Error) {
+  case state.in_flight {
+    // An update no capture waits for, such as one answering a still-screen
+    // wait: nothing to retry.
+    False -> Ok(state)
+    True ->
       // Some servers follow a size-only update with the pixels for the same
       // request (x11vnc); others wait for another request (TigerVNC).
       case state.retry_at_once {
@@ -856,7 +978,6 @@ fn finish_update(state: State) -> Result(State, Error) {
           Ok(state)
         }
       }
-    }
   }
 }
 
@@ -920,6 +1041,9 @@ fn shutdown(state: State, reason: Error) -> Nil {
   native.inflate_close(state.zlib)
   list.each(list.append(state.current, state.queued), fn(reply) {
     process.send(reply, Error(reason))
+  })
+  list.each(state.watchers, fn(watcher) {
+    process.send(watcher.reply, Error(reason))
   })
   case state.resizing {
     Some(reply) -> process.send(reply, Error(reason))

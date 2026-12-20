@@ -105,13 +105,22 @@
     with pixels. Some servers answer a full request with a
     #term("term-pixel-less-update") first; the connection then asks again
     with an incremental request, at once for servers known to need it
-    (#adr(3)). The reply is RGBA; `image.to_png` encodes it.
+    (#adr(3)). The reply is plain 8-bit RGBA, which `image.to_png` encodes
+    and any image library takes as raw input: shrinking a screenshot to the
+    size a model expects is that library's job, not waldo's. A caller maps a
+    point on the shrunk copy back by the ratio of the two sizes.
 
     *Act.* Pointer and key operations become RFB events written to the socket
     in one batch. The connection tracks the pointer position and held buttons
     so that moves during a drag keep the button down. Typing sends each code
     point's keysym; a #term("term-chord") presses keys in order and releases
     them in reverse.
+
+    *Settle.* `wait_until_still` answers once the screen is
+    #term("term-still") for the quiet period, or reports that it kept
+    changing until the limit. The connection keeps one incremental request
+    outstanding while anyone waits, which the server holds until something
+    changes, and times the gaps between updates with pixels (#adr(4)).
 
     *Drop.* When the server or network ends the session, waiting callers get
     `Disconnected`, subscribers get a `Disconnected` event, and an owned
@@ -131,6 +140,7 @@
         [Connect owned, or describe a supervised child by name.],
         [Screenshot; move, click, double and right click, drag, scroll, press
           and release buttons.],
+        [Wait until the screen is still, up to a limit.],
         [Type text, press chords, hold and release keys.],
         [Read and write the clipboard; resize the desktop; describe it.],
         [Subscribe to bell, clipboard, size, name, disconnect and reconnect
@@ -139,6 +149,8 @@
       invariants: (
         [Every operation returns within the handle's timeout.],
         [An unparseable chord returns `InvalidChord` and sends nothing.],
+        [A screen that keeps changing past the limit is an answer
+          (`KeptChanging`), not an error.],
         [The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib and
           crypto and decides no protocol behaviour.],
       ),
@@ -163,7 +175,7 @@
         [Log in for a configuration, answering the session or a typed
           error; choose security types and VeNCrypt subtypes.],
         [Serve captures, input batches, clipboard, describe and resize
-          requests.],
+          requests, and waits for a still screen.],
         [Add and remove event subscribers, monitoring each.],
         [Close on request, on its owner's exit, or on a drop.],
       ),
@@ -174,6 +186,10 @@
         [Only this process reads or writes the socket and the zlib streams.],
         [Captures that arrive while a request is in flight are served by the
           next request, never by the one already sent.],
+        [A capture never waits on a request sent for a still-screen wait: it
+          sends its own full request at once.],
+        [A wait for a still screen answers by its limit, whether or not the
+          server sends anything.],
         [On a drop every waiting caller is answered before the session state
           is discarded.],
         [A supervised connection never stops on a drop or a failed login; it
@@ -185,7 +201,9 @@
       ),
       verification: [Unit tests for the choice of security. The live suite:
         every login type, wrong credentials, TLS policy, drops, owner exit,
-        and supervised reconnect through a restart and a long outage.],
+        supervised reconnect through a restart and a long outage, and a
+        still-screen wait on an idle screen, after a change and on a screen
+        that keeps changing.],
       paths: ("src/waldo/internal",),
     )
 

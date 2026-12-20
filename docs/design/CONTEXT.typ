@@ -7,5 +7,6 @@
   (slug: "term-screenshot", title: [Screenshot], body: [A whole-screen image taken from the framebuffer after an update the server sent in answer to a full request made after the call began.]),
   (slug: "term-pixel-less-update", title: [Pixel-less update], body: [A framebuffer update that carries only pseudo-rectangles, such as a desktop size or name. It does not satisfy a screenshot.]),
   (slug: "term-security-type", title: [Security type], body: [The RFB login method a server offers and the client chooses: none, VNC password, Apple Remote Desktop, or VeNCrypt with its subtypes.]),
+  (slug: "term-still", title: [Still screen], body: [A screen that has sent no update with pixels for a chosen quiet period, measured from the later of the wait's start and the last such update. It is how a caller knows an action's effect has finished drawing.]),
   (slug: "term-chord", title: [Chord], body: [Keys pressed together and released in reverse order, written as names joined by `+`, such as `ctrl+shift+t`.]),
 )

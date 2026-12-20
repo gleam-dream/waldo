@@ -19,14 +19,16 @@ import waldo/config.{type Config}
 import waldo/error.{type Error}
 import waldo/image
 
-/// Clicks into a window, types a line and returns the screen as a PNG. The
-/// connection is closed whether or not the steps succeed.
+/// Clicks into a window, types a line, waits for the output to finish
+/// drawing and returns the screen as a PNG. The connection is closed whether
+/// or not the steps succeed.
 pub fn tour(config: Config) -> Result(BitArray, Error) {
   use desktop <- result.try(waldo.connect(config))
   let outcome = {
     use _ <- result.try(waldo.click(desktop, 120, 100))
     use _ <- result.try(waldo.type_text(desktop, "echo hello\n"))
     use _ <- result.try(waldo.press(desktop, "ctrl+l"))
+    use _ <- result.try(waldo.wait_until_still(desktop, 300, 5000))
     use screen <- result.try(waldo.screenshot(desktop))
     Ok(image.to_png(screen))
   }
@@ -42,6 +44,7 @@ pub fn tour(config: Config) -> Result(BitArray, Error) {
 | Area      | Operations                                                                                           |
 | --------- | ---------------------------------------------------------------------------------------------------- |
 | Look      | `screenshot` (RGBA `Image`), `image.to_png`, `image.crop`, `image.pixel`, `info`                     |
+| Settle    | `wait_until_still`: the screen drew nothing for a quiet period, or `KeptChanging` at the limit       |
 | Pointer   | `move`, `click`, `double_click`, `right_click`, `click_with`, `drag`, `scroll`, hold/release buttons |
 | Keyboard  | `type_text` (any Unicode text), `press("ctrl+shift+t")`, `press_keys`, `key_down`, `key_up`          |
 | Clipboard | `set_clipboard`, `clipboard`, and `ClipboardChanged` events                                          |
@@ -49,6 +52,16 @@ pub fn tour(config: Config) -> Result(BitArray, Error) {
 
 Every operation returns a `Result` with a typed `waldo/error.Error` and waits
 at most the configured timeout. None of them crashes the caller.
+
+### Screenshots for a model
+
+`screenshot` answers plain 8-bit RGBA, row-major with no padding, so any
+image library can shrink it to the size a model expects; waldo does not
+resample. libvips (the `image` and `vix` Hex packages) reads it with
+`Vix.Vips.Image.new_from_binary(pixels, width, height, 4, :VIPS_FORMAT_UCHAR)`.
+A point on the shrunk copy maps back to the screen by the ratio of the two
+sizes. Call `wait_until_still` between an action and the screenshot so the
+picture shows the action's finished effect.
 
 ## Logging in
 
