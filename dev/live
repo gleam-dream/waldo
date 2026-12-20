@@ -16,3 +16,4 @@ for entry in $servers; do
 done
 sleep 3
 gleam run -m live
+(cd examples/usage && gleam run -m usage/check)

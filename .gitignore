@@ -6,3 +6,4 @@ erl_crash.dump
 **/.render/
 .artifacts/
 .test_impact/
+examples/*/build/

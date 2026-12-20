@@ -28,6 +28,7 @@
             "**/*.pdf"
             ".render/**"
             "build/**"
+            "examples/*/build/**"
             "test/fixtures/**"
           ];
           programs.gleam.enable = true;
