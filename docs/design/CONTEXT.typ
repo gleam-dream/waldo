@@ -1,0 +1,11 @@
+#let terms = (
+  (slug: "term-connection", title: [Connection], body: [One process that owns one VNC session: its socket, zlib streams, framebuffer, pointer state, clipboard text and subscribers. Every operation on a remote desktop goes through it.]),
+  (slug: "term-desktop", title: [Desktop handle], body: [The value callers hold to reach a connection. It carries a subject and an operation timeout; it holds no session state.]),
+  (slug: "term-owned", title: [Owned connection], body: [A connection started by `connect`, tied to the calling process by a monitor. It closes when that process exits, and ends for good when the session drops.]),
+  (slug: "term-supervised", title: [Supervised connection], body: [A connection started from a supervision tree under a registered name. It outlives drops and reconnects itself with capped exponential backoff.]),
+  (slug: "term-framebuffer", title: [Framebuffer], body: [The client's copy of the remote screen, kept current from the server's updates, four bytes per pixel.]),
+  (slug: "term-screenshot", title: [Screenshot], body: [A whole-screen image taken from the framebuffer after an update the server sent in answer to a full request made after the call began.]),
+  (slug: "term-pixel-less-update", title: [Pixel-less update], body: [A framebuffer update that carries only pseudo-rectangles, such as a desktop size or name. It does not satisfy a screenshot.]),
+  (slug: "term-security-type", title: [Security type], body: [The RFB login method a server offers and the client chooses: none, VNC password, Apple Remote Desktop, or VeNCrypt with its subtypes.]),
+  (slug: "term-chord", title: [Chord], body: [Keys pressed together and released in reverse order, written as names joined by `+`, such as `ctrl+shift+t`.]),
+)

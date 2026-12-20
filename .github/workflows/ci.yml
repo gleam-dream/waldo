@@ -1,0 +1,50 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    name: Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+        with:
+          extra_nix_config: experimental-features = nix-command flakes
+      - run: nix flake check
+      - run: nix run .#design-gate-check -- docs/design .
+      - run: nix develop --command sh dev/test
+  live:
+    name: Live servers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+        with:
+          extra_nix_config: experimental-features = nix-command flakes
+      - run: nix develop --command sh dev/live
+  ci:
+    name: CI
+    if: always()
+    needs: [validate, live]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every mandatory check
+        env:
+          VALIDATION_RESULT: ${{ needs.validate.result }}
+          LIVE_RESULT: ${{ needs.live.result }}
+        run: test "$VALIDATION_RESULT" = success && test "$LIVE_RESULT" = success

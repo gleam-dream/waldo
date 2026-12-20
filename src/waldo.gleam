@@ -1,0 +1,380 @@
+//// Control a remote desktop over VNC (the RFB protocol, RFC 6143): look at
+//// it, move and click the pointer, type, and share the clipboard.
+////
+//// ```gleam
+//// import waldo
+//// import waldo/config.{Config, Password}
+//// import waldo/image
+////
+//// pub fn main() {
+////   let config = Config(..config.new("10.0.0.5"), credentials: Password("secret"))
+////   let assert Ok(desktop) = waldo.connect(config)
+////   let assert Ok(screen) = waldo.screenshot(desktop)
+////   let png = image.to_png(screen)
+////   let assert Ok(Nil) = waldo.click(desktop, 120, 300)
+////   let assert Ok(Nil) = waldo.type_text(desktop, "hello\n")
+////   let assert Ok(Nil) = waldo.press(desktop, "ctrl+s")
+////   waldo.close(desktop)
+//// }
+//// ```
+////
+//// Each connection is one process that owns the socket and the remote
+//// screen's state. `connect` ties it to the calling process: it closes when
+//// that process exits or the connection drops. `supervised` puts it in a
+//// supervision tree instead, where it reconnects by itself.
+
+import gleam/erlang/process.{type Name, type Subject}
+import gleam/int
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/otp/actor
+import gleam/otp/supervision.{type ChildSpecification}
+import waldo/config.{type Config}
+import waldo/error.{type Error}
+import waldo/event.{type Event}
+import waldo/image.{type Image, Image}
+import waldo/internal/native
+import waldo/internal/session.{
+  ButtonDown, ButtonUp, KeyDown, KeyUp, MoveTo, Owned, Supervised,
+}
+import waldo/key.{type Key}
+
+/// A connection to one remote desktop. Every operation on it waits at most
+/// the configured `timeout`.
+pub opaque type Desktop {
+  Desktop(subject: Subject(session.Message), timeout: Int)
+}
+
+/// The messages a connection process receives; only needed to name one with
+/// `process.new_name` for `supervised`.
+pub type Message =
+  session.Message
+
+pub type Info {
+  Info(width: Int, height: Int, name: String)
+}
+
+pub type Button {
+  LeftButton
+  MiddleButton
+  RightButton
+}
+
+pub type Direction {
+  ScrollUp
+  ScrollDown
+  ScrollLeft
+  ScrollRight
+}
+
+// --- Connecting ------------------------------------------------------------
+
+/// Connects and logs in. The connection closes when the calling process
+/// exits, when `close` is called, or when the server or network drops it;
+/// after that every operation returns `Disconnected`.
+pub fn connect(config: Config) -> Result(Desktop, Error) {
+  let failures = process.new_subject()
+  case session.start(config, Owned(process.self()), None, Some(failures)) {
+    Ok(started) -> {
+      // The connection follows its owner through a monitor, not a link, so a
+      // dropped connection never kills the caller.
+      process.unlink(started.pid)
+      Ok(Desktop(started.data, config.timeout))
+    }
+    Error(actor.InitFailed(reason)) ->
+      case process.receive(failures, 0) {
+        Ok(error) -> Error(error)
+        Error(Nil) -> Error(error.ConnectionFailed(reason))
+      }
+    Error(actor.InitTimeout) -> Error(error.Timeout)
+    Error(actor.InitExited(_)) ->
+      Error(error.ConnectionFailed("the connection process exited"))
+  }
+}
+
+/// A child specification for a supervision tree, registered as `name`;
+/// reach it with `named`. The process outlives the connection: when login
+/// fails or the connection drops it retries with exponential backoff (250 ms
+/// doubling to 30 s, with jitter), answering operations with `Disconnected`
+/// meanwhile and sending `Reconnected` to subscribers when it is back. The
+/// supervisor only restarts it after a crash; `close` ends it for good.
+pub fn supervised(
+  config: Config,
+  name: Name(Message),
+) -> ChildSpecification(Desktop) {
+  supervision.worker(fn() {
+    session.start(config, Supervised, Some(name), None)
+    |> result_map(fn(started) {
+      actor.Started(..started, data: Desktop(started.data, config.timeout))
+    })
+  })
+  |> supervision.restart(supervision.Transient)
+}
+
+/// The connection registered as `name` by `supervised`. The handle follows
+/// restarts, since it resolves the name on every operation.
+pub fn named(name: Name(Message), timeout: Int) -> Desktop {
+  Desktop(process.named_subject(name), timeout)
+}
+
+/// The same connection with another operation timeout, in milliseconds.
+pub fn with_timeout(desktop: Desktop, timeout: Int) -> Desktop {
+  Desktop(..desktop, timeout:)
+}
+
+/// Logs out and closes the connection. Closing a closed connection does
+/// nothing.
+pub fn close(desktop: Desktop) -> Nil {
+  let _ = call(desktop, session.Close)
+  Nil
+}
+
+// --- Looking ---------------------------------------------------------------
+
+/// The desktop's size and name.
+pub fn info(desktop: Desktop) -> Result(Info, Error) {
+  call(desktop, session.Describe)
+  |> result_map(fn(info) { Info(info.width, info.height, info.name) })
+}
+
+/// A full picture of the screen as it is after every input sent before this
+/// call. Each screenshot asks the server for the whole screen.
+pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
+  call(desktop, session.TakeCapture)
+  |> result_map(fn(capture) {
+    Image(capture.width, capture.height, native.rgbx_to_rgba(capture.pixels))
+  })
+}
+
+// --- Pointer ---------------------------------------------------------------
+
+/// Moves the pointer. Coordinates are clamped to the screen.
+pub fn move(desktop: Desktop, x: Int, y: Int) -> Result(Nil, Error) {
+  perform(desktop, [MoveTo(x, y)])
+}
+
+/// Moves to `x`, `y` and clicks the left button.
+pub fn click(desktop: Desktop, x: Int, y: Int) -> Result(Nil, Error) {
+  click_with(desktop, x, y, LeftButton, 1)
+}
+
+pub fn double_click(desktop: Desktop, x: Int, y: Int) -> Result(Nil, Error) {
+  click_with(desktop, x, y, LeftButton, 2)
+}
+
+pub fn right_click(desktop: Desktop, x: Int, y: Int) -> Result(Nil, Error) {
+  click_with(desktop, x, y, RightButton, 1)
+}
+
+/// Moves to `x`, `y` and clicks `button` `count` times.
+pub fn click_with(
+  desktop: Desktop,
+  x: Int,
+  y: Int,
+  button: Button,
+  count: Int,
+) -> Result(Nil, Error) {
+  let mask = button_mask(button)
+  let clicks =
+    list.repeat([ButtonDown(mask), ButtonUp(mask)], int.max(count, 1))
+    |> list.flatten
+  perform(desktop, [MoveTo(x, y), ..clicks])
+}
+
+/// Holds `button` down where the pointer is.
+pub fn press_button(desktop: Desktop, button: Button) -> Result(Nil, Error) {
+  perform(desktop, [ButtonDown(button_mask(button))])
+}
+
+/// Releases `button` where the pointer is.
+pub fn release_button(desktop: Desktop, button: Button) -> Result(Nil, Error) {
+  perform(desktop, [ButtonUp(button_mask(button))])
+}
+
+/// Presses the left button at `from`, moves to `to` in small steps and
+/// releases it there.
+pub fn drag(
+  desktop: Desktop,
+  from: #(Int, Int),
+  to: #(Int, Int),
+) -> Result(Nil, Error) {
+  let steps = 10
+  let path =
+    int.range(from: steps, to: 0, with: [], run: fn(acc, i) {
+      [
+        MoveTo(
+          from.0 + { to.0 - from.0 } * i / steps,
+          from.1 + { to.1 - from.1 } * i / steps,
+        ),
+        ..acc
+      ]
+    })
+  let mask = button_mask(LeftButton)
+  perform(
+    desktop,
+    list.flatten([
+      [MoveTo(from.0, from.1), ButtonDown(mask)],
+      path,
+      [
+        ButtonUp(mask),
+      ],
+    ]),
+  )
+}
+
+/// Scrolls `steps` wheel notches with the pointer at `x`, `y`.
+pub fn scroll(
+  desktop: Desktop,
+  x: Int,
+  y: Int,
+  direction: Direction,
+  steps: Int,
+) -> Result(Nil, Error) {
+  let mask = case direction {
+    ScrollUp -> 8
+    ScrollDown -> 16
+    ScrollLeft -> 32
+    ScrollRight -> 64
+  }
+  let notches =
+    list.repeat([ButtonDown(mask), ButtonUp(mask)], int.max(steps, 0))
+    |> list.flatten
+  perform(desktop, [MoveTo(x, y), ..notches])
+}
+
+fn button_mask(button: Button) -> Int {
+  case button {
+    LeftButton -> 1
+    MiddleButton -> 2
+    RightButton -> 4
+  }
+}
+
+// --- Keyboard --------------------------------------------------------------
+
+/// Types `text` one character at a time. Line feeds press Enter and tabs
+/// press Tab.
+pub fn type_text(desktop: Desktop, text: String) -> Result(Nil, Error) {
+  let steps =
+    key.characters(text)
+    |> list.flat_map(fn(character) {
+      let keysym = key.character_keysym(character)
+      [KeyDown(keysym), KeyUp(keysym)]
+    })
+  perform(desktop, steps)
+}
+
+/// Presses and releases a chord such as `"ctrl+c"`, `"alt+tab"` or
+/// `"Enter"`; see `key.parse` for the names.
+pub fn press(desktop: Desktop, chord: String) -> Result(Nil, Error) {
+  case key.parse(chord) {
+    Ok(keys) -> press_keys(desktop, keys)
+    Error(reason) -> Error(error.InvalidChord(reason))
+  }
+}
+
+/// Presses `keys` in order and releases them in reverse order.
+pub fn press_keys(desktop: Desktop, keys: List(Key)) -> Result(Nil, Error) {
+  let keysyms = list.map(keys, key.keysym)
+  perform(
+    desktop,
+    list.append(
+      list.map(keysyms, KeyDown),
+      list.map(list.reverse(keysyms), KeyUp),
+    ),
+  )
+}
+
+/// Holds `key` down until `key_up`.
+pub fn key_down(desktop: Desktop, key: Key) -> Result(Nil, Error) {
+  perform(desktop, [KeyDown(key.keysym(key))])
+}
+
+pub fn key_up(desktop: Desktop, key: Key) -> Result(Nil, Error) {
+  perform(desktop, [KeyUp(key.keysym(key))])
+}
+
+// --- Clipboard -------------------------------------------------------------
+
+/// Puts `text` on the remote clipboard. RFB carries Latin-1 only; other
+/// characters arrive as `?`.
+pub fn set_clipboard(desktop: Desktop, text: String) -> Result(Nil, Error) {
+  call(desktop, session.WriteClipboard(text, _))
+}
+
+/// The clipboard text the server last announced, or what this client last
+/// set; `None` before either happened. Servers announce clipboard changes
+/// on their own; this does not ask.
+pub fn clipboard(desktop: Desktop) -> Result(Option(String), Error) {
+  call(desktop, session.ReadClipboard)
+}
+
+// --- Desktop size ----------------------------------------------------------
+
+/// Asks the server to change the desktop size. Servers without the
+/// ExtendedDesktopSize extension answer `NotSupported`.
+pub fn resize(desktop: Desktop, width: Int, height: Int) -> Result(Nil, Error) {
+  call(desktop, session.Resize(width, height, _))
+}
+
+// --- Events ----------------------------------------------------------------
+
+/// Sends the connection's events to `subscriber` until it unsubscribes or
+/// its process exits.
+pub fn subscribe(
+  desktop: Desktop,
+  subscriber: Subject(Event),
+) -> Result(Nil, Error) {
+  call(desktop, session.Subscribe(subscriber, _))
+}
+
+/// Stops sending events to `subscriber`. Does nothing when the connection
+/// is not running.
+pub fn unsubscribe(desktop: Desktop, subscriber: Subject(Event)) -> Nil {
+  // Sending to a name nobody holds raises; resolve it first.
+  case process.subject_owner(desktop.subject) {
+    Ok(_) -> process.send(desktop.subject, session.Unsubscribe(subscriber))
+    Error(Nil) -> Nil
+  }
+}
+
+// --- Plumbing --------------------------------------------------------------
+
+fn perform(desktop: Desktop, steps: List(session.Step)) -> Result(Nil, Error) {
+  call(desktop, session.Perform(steps, _))
+}
+
+/// Sends a request and waits for its reply, the connection's exit or the
+/// timeout, whichever comes first; it never crashes the caller.
+fn call(
+  desktop: Desktop,
+  make: fn(Subject(Result(a, Error))) -> session.Message,
+) -> Result(a, Error) {
+  case process.subject_owner(desktop.subject) {
+    Error(Nil) -> Error(error.Disconnected("the connection is not running"))
+    Ok(pid) -> {
+      let reply = process.new_subject()
+      let monitor = process.monitor(pid)
+      process.send(desktop.subject, make(reply))
+      let selector =
+        process.new_selector()
+        |> process.select(reply)
+        |> process.select_specific_monitor(monitor, fn(_) {
+          Error(error.Disconnected("the connection is closed"))
+        })
+      let result = case process.selector_receive(selector, desktop.timeout) {
+        Ok(result) -> result
+        Error(Nil) -> Error(error.Timeout)
+      }
+      process.demonitor_process(monitor)
+      result
+    }
+  }
+}
+
+fn result_map(result: Result(a, e), with: fn(a) -> b) -> Result(b, e) {
+  case result {
+    Ok(value) -> Ok(with(value))
+    Error(error) -> Error(error)
+  }
+}

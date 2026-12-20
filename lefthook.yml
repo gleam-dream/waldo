@@ -1,0 +1,11 @@
+# Install the hooks with `lefthook install` (lefthook is in the dev shell).
+#
+# The pre-commit hook formats only staged files and re-stages the result, then
+# runs the design gate over the whole repository.
+pre-commit:
+  commands:
+    format:
+      run: nix fmt -- {staged_files}
+      stage_fixed: true
+    design:
+      run: nix run .#design-gate-check -- docs/design .

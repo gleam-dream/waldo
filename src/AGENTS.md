@@ -1,0 +1,34 @@
+<!-- design-units:begin -->
+<!-- Generated from the design layer by design-units. Do not edit between these markers: change the unit in its Typst source and regenerate. -->
+<!-- prettier-ignore-start -->
+
+## Design unit: Public API
+
+Overview: What callers import: `waldo` for connections and operations, `waldo/config` for how to reach and log in, `waldo/key` for keys and chords, `waldo/image` for screenshots and PNG, `waldo/event` and `waldo/error`; and the native shim the internals bind to.
+
+Interface:
+
+- Connect owned, or describe a supervised child by name.
+- Screenshot; move, click, double and right click, drag, scroll, press and release buttons.
+- Type text, press chords, hold and release keys.
+- Read and write the clipboard; resize the desktop; describe it.
+- Subscribe to bell, clipboard, size, name, disconnect and reconnect events.
+
+Invariants:
+
+- Every operation returns within the handle's timeout.
+- An unparseable chord returns `InvalidChord` and sends nothing.
+- The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib and crypto and decides no protocol behaviour.
+
+Side effects:
+
+- Messages to the connection process only.
+
+Verification: Unit tests for keys and images; the live suite drives every operation against real servers.
+
+Source: [docs/design/design.typ#unit-api](../docs/design/design.typ#unit-api)
+
+Full unit: `nix run .#design-gate-context -- docs/design --unit api`
+
+<!-- prettier-ignore-end -->
+<!-- design-units:end -->

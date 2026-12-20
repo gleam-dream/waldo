@@ -1,0 +1,18 @@
+#!/bin/sh
+# Runs waldo's live checks against real VNC servers in Docker.
+# Usage: sh dev/live
+set -eu
+cd "$(dirname "$0")/.."
+docker build -q -t waldo-test-server test/server >/dev/null
+servers="none:15900:none vnc:15901:vnc tlsvnc:15902:tlsvnc x509vnc:15903:x509vnc x11vnc:15904:x11vnc drop:15905:none"
+cleanup() {
+  for entry in $servers; do docker rm -f "waldo-${entry%%:*}" >/dev/null 2>&1 || true; done
+}
+trap cleanup EXIT
+cleanup
+for entry in $servers; do
+  name=${entry%%:*}; rest=${entry#*:}; port=${rest%%:*}; mode=${rest#*:}
+  docker run -d --name "waldo-$name" -p "$port:5900" waldo-test-server "$mode" >/dev/null
+done
+sleep 3
+gleam run -m live

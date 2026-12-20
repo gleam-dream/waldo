@@ -1,0 +1,7 @@
+#!/bin/sh
+# The repository's test gate: compile without warnings, then run the suite.
+# The live checks against real VNC servers need Docker: `sh dev/live`.
+set -eu
+cd "$(dirname "$0")/.."
+gleam build --warnings-as-errors
+gleam test

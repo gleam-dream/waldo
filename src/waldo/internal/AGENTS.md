@@ -1,0 +1,36 @@
+<!-- design-units:begin -->
+<!-- Generated from the design layer by design-units. Do not edit between these markers: change the unit in its Typst source and regenerate. -->
+<!-- prettier-ignore-start -->
+
+## Design unit: Connection and login
+
+Overview: The actor that owns one session, and the handshake it runs: version, security type, authentication, TLS upgrade, ServerInit, then the client's pixel format and encodings. Once logged in it reads server messages as they arrive, keeps the framebuffer current, serves requests in order and decides what happens when the session ends.
+
+Interface:
+
+- Log in for a configuration, answering the session or a typed error; choose security types and VeNCrypt subtypes.
+- Serve captures, input batches, clipboard, describe and resize requests.
+- Add and remove event subscribers, monitoring each.
+- Close on request, on its owner's exit, or on a drop.
+
+Invariants:
+
+- `Required` encryption accepts only VeNCrypt TLS subtypes, and anonymous TLS only when verification is `Unverified`.
+- A failed login closes the socket before returning.
+- Only this process reads or writes the socket and the zlib streams.
+- Captures that arrive while a request is in flight are served by the next request, never by the one already sent.
+- On a drop every waiting caller is answered before the session state is discarded.
+- A supervised connection never stops on a drop or a failed login; it retries with backoff capped at 30 s.
+
+Side effects:
+
+- Opens, writes and upgrades the socket; timers for retries and reconnects.
+
+Verification: Unit tests for the choice of security. The live suite: every login type, wrong credentials, TLS policy, drops, owner exit, and supervised reconnect through a restart and a long outage.
+
+Source: [docs/design/design.typ#unit-connection](../../../docs/design/design.typ#unit-connection)
+
+Full unit: `nix run .#design-gate-context -- docs/design --unit connection`
+
+<!-- prettier-ignore-end -->
+<!-- design-units:end -->

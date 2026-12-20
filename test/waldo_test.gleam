@@ -1,0 +1,284 @@
+import gleam/bit_array
+import gleam/list
+import gleeunit
+import waldo/config.{
+  Account, Disabled, NoCredentials, Opportunistic, Password, Required,
+  SystemCertificates, Unverified,
+}
+import waldo/image.{Image}
+import waldo/internal/handshake
+import waldo/internal/native
+import waldo/internal/protocol/decode
+import waldo/internal/protocol/framebuffer
+import waldo/internal/protocol/wire.{NeedMore, Parsed}
+import waldo/key
+
+pub fn main() -> Nil {
+  gleeunit.main()
+}
+
+const red = <<255, 0, 0, 0>>
+
+const green = <<0, 255, 0, 0>>
+
+const blue = <<0, 0, 255, 0>>
+
+// --- Client messages -------------------------------------------------------
+
+pub fn pointer_event_clamps_coordinates_test() {
+  assert wire.pointer_event(1, -5, 70_000) == <<5, 1, 0:16, 65_535:16>>
+}
+
+pub fn key_event_test() {
+  assert wire.key_event(True, 0xff0d) == <<4, 1, 0:16, 0xff0d:32>>
+  assert wire.key_event(False, 0x61) == <<4, 0, 0:16, 0x61:32>>
+}
+
+pub fn set_encodings_writes_signed_numbers_test() {
+  assert wire.set_encodings([16, -223]) == <<2, 0, 2:16, 16:32, 0xffffff21:32>>
+}
+
+pub fn cut_text_replaces_characters_outside_latin1_test() {
+  assert wire.client_cut_text("é€") == <<6, 0, 0, 0, 2:32, 0xe9, "?":utf8>>
+}
+
+pub fn set_desktop_size_test() {
+  let screen = wire.Screen(id: 7, x: 0, y: 0, w: 1024, h: 768, flags: 0)
+  assert wire.set_desktop_size(1024, 768, [screen])
+    == <<
+      251,
+      0,
+      1024:16,
+      768:16,
+      1,
+      0,
+      7:32,
+      0:16,
+      0:16,
+      1024:16,
+      768:16,
+      0:32,
+    >>
+}
+
+// --- Server messages -------------------------------------------------------
+
+pub fn server_message_waits_for_whole_cut_text_test() {
+  assert wire.server_message(<<3, 0, 0, 0, 5:32, "hel":utf8>>) == NeedMore
+  assert wire.server_message(<<3, 0, 0, 0, 5:32, "hello":utf8, 2>>)
+    == Parsed(wire.CutText("hello"), <<2>>)
+}
+
+pub fn server_message_reads_latin1_cut_text_test() {
+  assert wire.server_message(<<3, 0, 0, 0, 1:32, 0xe9>>)
+    == Parsed(wire.CutText("é"), <<>>)
+}
+
+pub fn server_message_skips_colour_map_test() {
+  assert wire.server_message(<<1, 0, 0:16, 1:16, 1:48, 2>>)
+    == Parsed(wire.ColourMapEntries, <<2>>)
+}
+
+pub fn server_message_rejects_unknown_type_test() {
+  let assert wire.Invalid(_) = wire.server_message(<<99>>)
+}
+
+pub fn rectangle_header_reads_negative_encodings_test() {
+  assert wire.rectangle_header(<<1:16, 2:16, 3:16, 4:16, 0xffffff21:32>>)
+    == Parsed(wire.RectangleHeader(1, 2, 3, 4, -223), <<>>)
+}
+
+// --- Decoders --------------------------------------------------------------
+
+pub fn raw_waits_for_all_pixels_test() {
+  assert decode.raw(<<red:bits>>, 2, 1) == NeedMore
+  assert decode.raw(<<red:bits, blue:bits, 9>>, 2, 1)
+    == Parsed(<<red:bits, blue:bits>>, <<9>>)
+}
+
+pub fn rre_paints_subrectangles_test() {
+  // 3 by 2 red, with a 1 by 2 blue column at x = 1.
+  let data = <<1:32, red:bits, blue:bits, 1:16, 0:16, 1:16, 2:16>>
+  assert decode.rre(data, 3, 2)
+    == Parsed(bit_array.concat([red, blue, red, red, blue, red]), <<>>)
+}
+
+pub fn hextile_keeps_background_across_tiles_test() {
+  // 17 by 1: two tiles. The first sets a green background and paints one
+  // blue pixel; the second inherits the green background.
+  let data = <<14, green:bits, blue:bits, 1, 0x00, 0x00, 0>>
+  let expected = bit_array.concat([blue, ..list.repeat(green, 16)])
+  assert decode.hextile(data, 17, 1) == Parsed(expected, <<>>)
+}
+
+pub fn hextile_coloured_subrects_and_raw_tiles_test() {
+  // 2 by 1 coloured subrect tile, then needs more data when truncated.
+  let data = <<26, red:bits, 1, blue:bits, 0x10, 0x00>>
+  assert decode.hextile(data, 2, 1)
+    == Parsed(bit_array.concat([red, blue]), <<>>)
+  assert decode.hextile(<<1, red:bits>>, 2, 1) == NeedMore
+  assert decode.hextile(<<1, red:bits, blue:bits>>, 2, 1)
+    == Parsed(bit_array.concat([red, blue]), <<>>)
+}
+
+pub fn zrle_solid_and_raw_tiles_test() {
+  // 65 by 1: a solid 64-pixel tile, then a raw 1-pixel tile.
+  let data = <<1, 0, 255, 0, 0, 0, 0, 255>>
+  let assert Ok(pixels) = decode.zrle(data, 65, 1)
+  assert pixels == bit_array.concat([native.repeat(green, 64), blue])
+}
+
+pub fn zrle_packed_palette_test() {
+  // 4 by 1 with a two-colour palette: indices 0 1 1 0 in one byte.
+  let data = <<2, 255, 0, 0, 0, 0, 255, 0b01100000>>
+  assert decode.zrle(data, 4, 1) == Ok(bit_array.concat([red, blue, blue, red]))
+}
+
+pub fn zrle_plain_rle_test() {
+  // One 64 by 5 tile: a run of 319 red (1 + 255 + 63) then one blue.
+  let data = <<128, 255, 0, 0, 255, 63, 0, 0, 255, 0>>
+  let assert Ok(pixels) = decode.zrle(data, 64, 5)
+  assert pixels == bit_array.concat([native.repeat(red, 319), blue])
+}
+
+pub fn zrle_palette_rle_test() {
+  // Palette red, blue: a single red, then blue run of 3.
+  let data = <<130, 255, 0, 0, 0, 0, 255, 0, 0x81, 2>>
+  assert decode.zrle(data, 4, 1)
+    == Ok(bit_array.concat([red, blue, blue, blue]))
+}
+
+pub fn zrle_reports_truncation_test() {
+  let assert Error(_) = decode.zrle(<<0, 1, 2>>, 2, 1)
+}
+
+// --- Framebuffer -----------------------------------------------------------
+
+pub fn framebuffer_put_clips_to_the_screen_test() {
+  let fb =
+    framebuffer.new(2, 2)
+    |> framebuffer.put(1, 1, 2, 2, bit_array.concat([red, red, red, red]))
+  assert framebuffer.pixels(fb)
+    == bit_array.concat([<<0:32>>, <<0:32>>, <<0:32>>, red])
+}
+
+pub fn framebuffer_copy_test() {
+  let fb =
+    framebuffer.new(3, 1)
+    |> framebuffer.put(0, 0, 1, 1, blue)
+    |> framebuffer.copy(0, 0, 2, 0, 1, 1)
+  assert framebuffer.pixels(fb) == bit_array.concat([blue, <<0:32>>, blue])
+}
+
+pub fn framebuffer_resize_keeps_overlap_test() {
+  let fb =
+    framebuffer.filled(2, 1, green)
+    |> framebuffer.resize(3, 1)
+  assert framebuffer.pixels(fb) == bit_array.concat([green, green, <<0:32>>])
+}
+
+// --- Keys ------------------------------------------------------------------
+
+pub fn character_keysyms_test() {
+  assert key.character_keysym("a") == 0x61
+  assert key.character_keysym("é") == 0xe9
+  assert key.character_keysym("€") == 0x010020ac
+  assert key.character_keysym("\n") == 0xff0d
+}
+
+pub fn parse_chords_test() {
+  assert key.parse("ctrl+shift+t")
+    == Ok([key.Control, key.Shift, key.Character("t")])
+  assert key.parse("Cmd+C") == Ok([key.Super, key.Character("C")])
+  assert key.parse("alt+F4") == Ok([key.Alt, key.F(4)])
+  assert key.parse("ctrl+plus") == Ok([key.Control, key.Character("+")])
+  assert key.parse("+") == Ok([key.Character("+")])
+  assert key.parse("f") == Ok([key.Character("f")])
+  let assert Error(_) = key.parse("ctrl+banana")
+}
+
+pub fn function_keysyms_test() {
+  assert key.keysym(key.F(1)) == 0xffbe
+  assert key.keysym(key.F(12)) == 0xffc9
+}
+
+// --- Security choice -------------------------------------------------------
+
+pub fn choose_types_prefers_vencrypt_when_opportunistic_test() {
+  assert handshake.choose_types([1, 2, 19], Password("x"), Opportunistic)
+    == [19, 2, 1]
+}
+
+pub fn choose_types_uses_apple_for_accounts_test() {
+  assert handshake.choose_types([2, 30], Account("u", "p"), Opportunistic)
+    == [30, 2]
+  assert handshake.choose_types([2, 30], Password("p"), Opportunistic) == [2]
+}
+
+pub fn choose_types_required_takes_only_vencrypt_test() {
+  assert handshake.choose_types([1, 2, 30], Password("x"), Required(Unverified))
+    == []
+}
+
+pub fn choose_types_without_credentials_needs_none_test() {
+  assert handshake.choose_types([2], NoCredentials, Opportunistic) == []
+}
+
+pub fn choose_subtypes_test() {
+  let offered = [1, 2, 256, 257, 258, 259, 260, 261, 262]
+  assert handshake.choose_subtypes(offered, Password("x"), Opportunistic)
+    == [261, 258, 2]
+  assert handshake.choose_subtypes(offered, Password("x"), Disabled) == [2]
+  assert handshake.choose_subtypes(
+      offered,
+      Account("u", "p"),
+      Required(SystemCertificates),
+    )
+    == [262, 261]
+  assert handshake.choose_subtypes(offered, NoCredentials, Required(Unverified))
+    == [260, 257]
+}
+
+pub fn vnc_response_reverses_key_bits_test() {
+  // The key for "a" (0x61 = 0b01100001) is 0b10000110 = 0x86, zero-padded.
+  let challenge = <<0:128>>
+  assert handshake.vnc_response("a", challenge)
+    == native.des_ecb_encrypt(<<0x86, 0:56>>, challenge)
+  assert handshake.vnc_response("abcdefghij", challenge)
+    == handshake.vnc_response("abcdefgh", challenge)
+}
+
+// --- Images ----------------------------------------------------------------
+
+pub fn png_has_signature_and_header_test() {
+  let png = image.to_png(Image(1, 1, <<1, 2, 3, 255>>))
+  let assert <<
+    137,
+    80,
+    78,
+    71,
+    13,
+    10,
+    26,
+    10,
+    13:32,
+    "IHDR":utf8,
+    1:32,
+    1:32,
+    8,
+    6,
+    0,
+    0,
+    0,
+    _crc:32,
+    _:bits,
+  >> = png
+}
+
+pub fn crop_and_pixel_test() {
+  let picture =
+    Image(2, 2, <<1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255, 4, 4, 4, 255>>)
+  assert image.crop(picture, 1, 1, 1, 1) == Ok(Image(1, 1, <<4, 4, 4, 255>>))
+  assert image.crop(picture, 1, 1, 2, 1) == Error(Nil)
+  assert image.pixel(picture, 0, 1) == Ok(#(3, 3, 3))
+}
