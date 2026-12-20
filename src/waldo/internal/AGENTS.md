@@ -19,7 +19,7 @@ Invariants:
 - A failed login closes the socket before returning.
 - Only this process reads or writes the socket and the zlib streams.
 - Captures that arrive while a request is in flight are served by the next request, never by the one already sent.
-- A capture never waits on a request sent for a still-screen wait: it sends its own full request at once.
+- A capture never waits on a request sent for a still-screen wait: it sends its own full request at once, and while that wait's request is outstanding only an update that paints the whole screen and began after the capture asked serves it.
 - A wait for a still screen answers by its limit, whether or not the server sends anything.
 - On a drop every waiting caller is answered before the session state is discarded.
 - A supervised connection never stops on a drop or a failed login; it retries with backoff capped at 30 s.

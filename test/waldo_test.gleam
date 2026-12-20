@@ -1,5 +1,6 @@
 import gleam/bit_array
 import gleam/list
+import gleam/option.{None, Some}
 import gleeunit
 import waldo/config.{
   Account, Disabled, NoCredentials, Opportunistic, Password, Required,
@@ -11,6 +12,7 @@ import waldo/internal/native
 import waldo/internal/protocol/decode
 import waldo/internal/protocol/framebuffer
 import waldo/internal/protocol/wire.{NeedMore, Parsed}
+import waldo/internal/session
 import waldo/key
 
 pub fn main() -> Nil {
@@ -281,4 +283,20 @@ pub fn crop_and_pixel_test() {
   assert image.crop(picture, 1, 1, 1, 1) == Ok(Image(1, 1, <<4, 4, 4, 255>>))
   assert image.crop(picture, 1, 1, 2, 1) == Error(Nil)
   assert image.pixel(picture, 0, 1) == Ok(#(3, 3, 3))
+}
+
+// --- Still-screen waits ----------------------------------------------------
+
+pub fn still_verdict_test() {
+  // Still once the quiet period passed before the deadline, even when the
+  // check runs late.
+  assert session.still_verdict(0, 300, 5000, 300) == Some(True)
+  assert session.still_verdict(0, 300, 5000, 9000) == Some(True)
+  // Waiting while neither is due.
+  assert session.still_verdict(0, 300, 5000, 299) == None
+  // The deadline comes first: kept changing, however late the check.
+  assert session.still_verdict(0, 301, 300, 300) == Some(False)
+  assert session.still_verdict(0, 301, 300, 302) == Some(False)
+  // A recent change moves the quiet period past the deadline.
+  assert session.still_verdict(4900, 300, 5000, 5000) == Some(False)
 }

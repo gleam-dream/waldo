@@ -187,7 +187,9 @@
         [Captures that arrive while a request is in flight are served by the
           next request, never by the one already sent.],
         [A capture never waits on a request sent for a still-screen wait: it
-          sends its own full request at once.],
+          sends its own full request at once, and while that wait's request
+          is outstanding only an update that paints the whole screen and
+          began after the capture asked serves it.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
         [On a drop every waiting caller is answered before the session state

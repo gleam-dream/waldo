@@ -113,6 +113,17 @@ type State {
     watch_pending: Bool,
     /// When the last update with pixels arrived.
     last_paint: Int,
+    /// Whether the captures in `current` were asked for while a watch
+    /// request was outstanding. An update answering that older request may
+    /// arrive first and predate their input, so only an update that paints
+    /// the whole screen, as the answer to their full request does, serves
+    /// them.
+    strict: Bool,
+    /// Whether the update being read had begun before the strict captures
+    /// asked; it never serves them.
+    skip: Bool,
+    /// Pixels painted by the update being read.
+    painted_area: Int,
     watchers: List(Watcher),
     /// Whether the update being read carried pixels. Servers answer some
     /// requests with only size or name changes; those do not satisfy a
@@ -239,6 +250,9 @@ fn login(
           in_flight: True,
           watch_pending: False,
           last_paint: native.monotonic_ms(),
+          strict: False,
+          skip: False,
+          painted_area: 0,
           watchers: [],
           painted: False,
           updates: 0,
@@ -446,13 +460,18 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
         True -> keep(State(..state, queued: [reply, ..state.queued]))
         False ->
           case native.send(state.socket, full_request(state.framebuffer)) {
-            Ok(Nil) ->
+            Ok(Nil) -> {
+              let begun = state.phase != Idle || state.buffer != <<>>
               keep(
-                State(..state, in_flight: True, current: [
-                  reply,
-                  ..state.current
-                ]),
+                State(
+                  ..state,
+                  in_flight: True,
+                  current: [reply, ..state.current],
+                  strict: state.watch_pending,
+                  skip: state.watch_pending && begun,
+                ),
               )
+            }
             Error(reason) -> {
               process.send(reply, Error(error.Disconnected(reason)))
               fail(state, error.Disconnected(reason))
@@ -722,7 +741,12 @@ fn advance(state: State) -> Result(State, Error) {
             Ok(None) -> Ok(state)
             Ok(Some(#(state, rest, done))) -> {
               let state = case header.encoding >= 0 {
-                True -> State(..state, painted: True)
+                True ->
+                  State(
+                    ..state,
+                    painted: True,
+                    painted_area: state.painted_area + header.w * header.h,
+                  )
                 False -> state
               }
               let phase = case done {
@@ -895,12 +919,18 @@ fn finish_update(state: State) -> Result(State, Error) {
       updates: state.updates + 1,
       watch_pending: False,
     )
-  let finished = case state.painted {
-    True ->
-      finish_painted_update(
-        State(..state, painted: False, last_paint: native.monotonic_ms()),
-      )
-    False -> finish_pixel_less_update(state)
+  let whole =
+    framebuffer.width(state.framebuffer) * framebuffer.height(state.framebuffer)
+  let serves = !state.strict || { state.painted_area >= whole && !state.skip }
+  let painted = state.painted
+  let state = State(..state, painted: False, painted_area: 0, skip: False)
+  let finished = case painted, serves {
+    True, True ->
+      finish_painted_update(State(..state, last_paint: native.monotonic_ms()))
+    // An older answer to a watch request: the strict captures wait for
+    // the answer to their own full request, which is still to come.
+    True, False -> Ok(State(..state, last_paint: native.monotonic_ms()))
+    False, _ -> finish_pixel_less_update(state)
   }
   result_then(finished, watch)
 }
@@ -925,16 +955,12 @@ fn check_still(state: State) -> State {
   let remaining =
     list.filter(state.watchers, fn(watcher) {
       let since = int.max(watcher.started, state.last_paint)
-      case now - since >= watcher.quiet, now >= watcher.deadline {
-        True, _ -> {
-          process.send(watcher.reply, Ok(True))
+      case still_verdict(since, watcher.quiet, watcher.deadline, now) {
+        Some(still) -> {
+          process.send(watcher.reply, Ok(still))
           False
         }
-        False, True -> {
-          process.send(watcher.reply, Ok(False))
-          False
-        }
-        False, False -> True
+        None -> True
       }
     })
   // Monotonic time can be negative, so the earliest due time is an Option.
@@ -955,6 +981,25 @@ fn check_still(state: State) -> State {
     }
   }
   State(..state, watchers: remaining)
+}
+
+/// Whether a wait is over at `now`: `Some(True)` when the screen has been
+/// still for `quiet` ms since `since` and that happened by the deadline,
+/// `Some(False)` once the deadline passed first, `None` while neither.
+/// Comparing the two due times, not only each with `now`, keeps a late
+/// check from turning an expired wait into a still one.
+pub fn still_verdict(
+  since: Int,
+  quiet: Int,
+  deadline: Int,
+  now: Int,
+) -> Option(Bool) {
+  let still_at = since + quiet
+  case still_at <= deadline && now >= still_at, now >= deadline {
+    True, _ -> Some(True)
+    False, True -> Some(False)
+    False, False -> None
+  }
 }
 
 fn finish_pixel_less_update(state: State) -> Result(State, Error) {
@@ -990,7 +1035,14 @@ fn finish_painted_update(state: State) -> Result(State, Error) {
     )
   list.each(state.current, fn(reply) { process.send(reply, Ok(capture)) })
   let state =
-    State(..state, phase: Idle, ready: True, current: [], in_flight: False)
+    State(
+      ..state,
+      phase: Idle,
+      ready: True,
+      current: [],
+      in_flight: False,
+      strict: False,
+    )
   let resumed = case state.pending_resize {
     Some(#(width, height, reply)) ->
       begin_resize(State(..state, pending_resize: None), width, height, reply)
