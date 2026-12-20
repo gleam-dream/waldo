@@ -24,7 +24,7 @@ Side effects:
 
 - Messages to the connection process only.
 
-Verification: Unit tests for keys and images; the live suite drives every operation against real servers.
+Verification: Unit tests for keys and images; the live suite drives every operation against real servers. The README's examples are compiled from `examples/usage`, which `dev/live` runs against the same servers, so a public signature change breaks the build before it breaks a reader.
 
 Source: [docs/design/design.typ#unit-api](../../docs/design/design.typ#unit-api)
 
