@@ -40,7 +40,8 @@ import waldo/internal/session.{
 import waldo/key.{type Key}
 
 /// A connection to one remote desktop. Every operation on it waits at most
-/// the configured `timeout`.
+/// the configured `timeout`, except `wait_until_still`, which waits at most
+/// its own limit plus that timeout.
 pub opaque type Desktop {
   Desktop(subject: Subject(session.Message), timeout: Int)
 }
@@ -157,8 +158,11 @@ pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
 
 /// Waits until the screen has been still for `quiet` milliseconds, counted
 /// from the later of this call and the last change, for at most `within`
-/// milliseconds. Call it after an action and before a screenshot, so the
-/// screenshot shows the action's finished effect:
+/// milliseconds. `Still` means only that nothing was drawn for the quiet
+/// period: an action that pauses longer than that and draws again is not
+/// covered, so choose `quiet` longer than the pauses you expect. Call it
+/// after an action and before a screenshot, so the screenshot is less
+/// likely to catch the action half drawn:
 ///
 /// ```gleam
 /// use _ <- result.try(waldo.click(desktop, 120, 300))

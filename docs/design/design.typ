@@ -147,7 +147,8 @@
           events.],
       ),
       invariants: (
-        [Every operation returns within the handle's timeout.],
+        [Every operation returns within the handle's timeout;
+          `wait_until_still` within its own limit plus that timeout.],
         [An unparseable chord returns `InvalidChord` and sends nothing.],
         [A screen that keeps changing past the limit is an answer
           (`KeptChanging`), not an error.],
@@ -242,6 +243,13 @@
     pending-entry(title: "Unicode clipboard", kind: "ruling", since: "2026-12-19")[
       RFB cut text is Latin-1. The Extended Clipboard extension carries UTF-8;
       undecided whether agents need it enough to add.
+    ],
+    pending-entry(title: "Ordering a screenshot after a still-screen wait", kind: "ruling", since: "2026-12-20")[
+      While a wait's request is outstanding, a whole-screen answer to it
+      that was already on its way can serve a screenshot and miss input from
+      the last few milliseconds (#adr(4)). The Fence extension would order
+      the answers on servers that support it, such as TigerVNC; undecided
+      whether the case matters enough to add it.
     ],
     pending-entry(title: "Incremental screenshots", kind: "ruling", since: "2026-12-19")[
       Every screenshot asks for the whole screen, about 45 ms at 1920 by 1080

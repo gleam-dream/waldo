@@ -19,8 +19,8 @@ import waldo/config.{type Config}
 import waldo/error.{type Error}
 import waldo/image
 
-/// Clicks into a window, types a line, waits for the output to finish
-/// drawing and returns the screen as a PNG. The connection is closed whether
+/// Clicks into a window, types a line, waits for the screen to draw nothing
+/// for 300 ms (or 5 s to pass) and returns the screen as a PNG. The connection is closed whether
 /// or not the steps succeed.
 pub fn tour(config: Config) -> Result(BitArray, Error) {
   use desktop <- result.try(waldo.connect(config))
@@ -51,7 +51,8 @@ pub fn tour(config: Config) -> Result(BitArray, Error) {
 | Desktop   | `resize` (servers with ExtendedDesktopSize), `Resized` and `Renamed` events, `Bell`                  |
 
 Every operation returns a `Result` with a typed `waldo/error.Error` and waits
-at most the configured timeout. None of them crashes the caller.
+at most the configured timeout (`wait_until_still`: its own limit plus that
+timeout). None of them crashes the caller.
 
 ### Screenshots for a model
 
@@ -61,7 +62,9 @@ resample. libvips (the `image` and `vix` Hex packages) reads it with
 `Vix.Vips.Image.new_from_binary(pixels, width, height, 4, :VIPS_FORMAT_UCHAR)`.
 A point on the shrunk copy maps back to the screen by the ratio of the two
 sizes. Call `wait_until_still` between an action and the screenshot so the
-picture shows the action's finished effect.
+picture is less likely to catch the action half drawn. `Still` means only
+that nothing was drawn for the quiet period, and `KeptChanging` means the
+limit passed first; either way the screenshot that follows is current.
 
 ## Logging in
 

@@ -461,7 +461,13 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
         False ->
           case native.send(state.socket, full_request(state.framebuffer)) {
             Ok(Nil) -> {
-              let begun = state.phase != Idle || state.buffer != <<>>
+              // An update under way: being read, or its first bytes (message
+              // type 0) buffered. A partial clipboard or bell message is not.
+              let begun = case state.phase, state.buffer {
+                InUpdate(_), _ -> True
+                Idle, <<0, _:bits>> -> True
+                Idle, _ -> False
+              }
               keep(
                 State(
                   ..state,

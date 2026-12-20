@@ -17,7 +17,7 @@ Interface:
 
 Invariants:
 
-- Every operation returns within the handle's timeout.
+- Every operation returns within the handle's timeout; `wait_until_still` within its own limit plus that timeout.
 - An unparseable chord returns `InvalidChord` and sends nothing.
 - A screen that keeps changing past the limit is an answer (`KeptChanging`), not an error.
 - The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib and crypto and decides no protocol behaviour.

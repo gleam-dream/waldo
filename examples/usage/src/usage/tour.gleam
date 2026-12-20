@@ -7,8 +7,8 @@ import waldo/config.{type Config}
 import waldo/error.{type Error}
 import waldo/image
 
-/// Clicks into a window, types a line, waits for the output to finish
-/// drawing and returns the screen as a PNG. The connection is closed whether
+/// Clicks into a window, types a line, waits for the screen to draw nothing
+/// for 300 ms (or 5 s to pass) and returns the screen as a PNG. The connection is closed whether
 /// or not the steps succeed.
 pub fn tour(config: Config) -> Result(BitArray, Error) {
   use desktop <- result.try(waldo.connect(config))
