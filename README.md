@@ -142,8 +142,10 @@ pub fn start(
 
 <!-- prettier-ignore-end -->
 
-Every example in this README is compiled from `examples/usage` and run
-against real VNC servers in CI.
+Every example in this README is compiled from `examples/usage`. CI runs the
+tour, the VNC password login and the supervised connection against real VNC
+servers; the macOS and certificate-checked logins are compiled and unit-tested
+only.
 
 ## Scope
 
