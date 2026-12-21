@@ -2,8 +2,9 @@ import gleam/bit_array
 import gleam/list
 import gleam/option.{None, Some}
 import gleeunit
+import waldo
 import waldo/config.{
-  Account, Disabled, NoCredentials, Opportunistic, Password, Required,
+  Account, Config, Disabled, NoCredentials, Opportunistic, Password, Required,
   SystemCertificates, Unverified,
 }
 import waldo/image.{Image}
@@ -299,4 +300,20 @@ pub fn still_verdict_test() {
   assert session.still_verdict(0, 301, 300, 302) == Some(False)
   // A recent change moves the quiet period past the deadline.
   assert session.still_verdict(4900, 300, 5000, 5000) == Some(False)
+}
+
+@external(erlang, "split_update_ffi", "serve")
+fn serve_split_update(before: Int, between: Int) -> Int
+
+pub fn a_rectangle_restarts_the_quiet_period_before_its_update_ends_test() {
+  // The first rectangle lands 200 ms into a 400 ms quiet period and the
+  // second 300 ms after it, so the screen is never quiet for 400 ms before
+  // the update ends.
+  let port = serve_split_update(200, 300)
+  let assert Ok(desktop) =
+    waldo.connect(Config(..config.new("127.0.0.1"), port:))
+  let start = native.monotonic_ms()
+  assert waldo.wait_until_still(desktop, 400, 5000) == Ok(waldo.Still)
+  assert native.monotonic_ms() - start >= 800
+  waldo.close(desktop)
 }

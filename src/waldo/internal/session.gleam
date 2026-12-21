@@ -111,7 +111,8 @@ type State {
     /// outstanding. The server may hold it until something changes, so no
     /// capture ever waits on it.
     watch_pending: Bool,
-    /// When the last update with pixels arrived.
+    /// When the last rectangle with pixels was applied, whether or not its
+    /// update has ended.
     last_paint: Int,
     /// Whether the captures in `current` were asked for while a watch
     /// request was outstanding. An update answering that older request may
@@ -125,6 +126,8 @@ type State {
     /// Pixels painted by the update being read.
     painted_area: Int,
     watchers: List(Watcher),
+    /// The one pending `CheckStill`, due when the next watcher is.
+    still_check: Option(process.Timer),
     /// Whether the update being read carried pixels. Servers answer some
     /// requests with only size or name changes; those do not satisfy a
     /// capture.
@@ -254,6 +257,7 @@ fn login(
           skip: False,
           painted_area: 0,
           watchers: [],
+          still_check: None,
           painted: False,
           updates: 0,
           retry_at_once: False,
@@ -539,12 +543,8 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
           started: now,
           deadline: now + int.max(within, 0),
         )
-      let state = State(..state, watchers: [watcher, ..state.watchers])
-      process.send_after(
-        state.self,
-        int.min(watcher.quiet, int.max(within, 0)),
-        CheckStill,
-      )
+      let state =
+        check_still(State(..state, watchers: [watcher, ..state.watchers]))
       case watch(state) {
         Ok(state) -> keep(state)
         Error(error) -> fail(state, error)
@@ -752,6 +752,7 @@ fn advance(state: State) -> Result(State, Error) {
                     ..state,
                     painted: True,
                     painted_area: state.painted_area + header.w * header.h,
+                    last_paint: native.monotonic_ms(),
                   )
                 False -> state
               }
@@ -931,11 +932,10 @@ fn finish_update(state: State) -> Result(State, Error) {
   let painted = state.painted
   let state = State(..state, painted: False, painted_area: 0, skip: False)
   let finished = case painted, serves {
-    True, True ->
-      finish_painted_update(State(..state, last_paint: native.monotonic_ms()))
+    True, True -> finish_painted_update(state)
     // An older answer to a watch request: the strict captures wait for
     // the answer to their own full request, which is still to come.
-    True, False -> Ok(State(..state, last_paint: native.monotonic_ms()))
+    True, False -> Ok(state)
     False, _ -> finish_pixel_less_update(state)
   }
   result_then(finished, watch)
@@ -956,7 +956,15 @@ fn watch(state: State) -> Result(State, Error) {
 
 /// Answers the waits whose screen has been still for their quiet period
 /// or whose limit has passed, and looks again when the next one is due.
+/// The new timer replaces the pending one, so a session never holds two.
 fn check_still(state: State) -> State {
+  case state.still_check {
+    Some(timer) -> {
+      process.cancel_timer(timer)
+      Nil
+    }
+    None -> Nil
+  }
   let now = native.monotonic_ms()
   let remaining =
     list.filter(state.watchers, fn(watcher) {
@@ -979,14 +987,11 @@ fn check_still(state: State) -> State {
         _ -> Some(due)
       }
     })
-  case next {
-    None -> Nil
-    Some(due) -> {
+  let still_check =
+    option.map(next, fn(due) {
       process.send_after(state.self, int.max(due - now, 1), CheckStill)
-      Nil
-    }
-  }
-  State(..state, watchers: remaining)
+    })
+  State(..state, watchers: remaining, still_check:)
 }
 
 /// Whether a wait is over at `now`: `Some(True)` when the screen has been

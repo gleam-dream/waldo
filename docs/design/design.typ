@@ -202,7 +202,8 @@
         [Opens, writes and upgrades the socket; timers for retries and
           reconnects.],
       ),
-      verification: [Unit tests for the choice of security. The live suite:
+      verification: [Unit tests for the choice of security, and a scripted
+        server that pauses inside an update during a still-screen wait. The live suite:
         every login type, wrong credentials, TLS policy, drops, owner exit,
         supervised reconnect through a restart and a long outage, and a
         still-screen wait on an idle screen, after a change and on a screen
