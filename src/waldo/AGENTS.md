@@ -10,14 +10,16 @@ Interface:
 
 - Connect owned, or describe a supervised child by name.
 - Screenshot; move, click, double and right click, drag, scroll, press and release buttons.
+- Wait until the screen is still, up to a limit.
 - Type text, press chords, hold and release keys.
 - Read and write the clipboard; resize the desktop; describe it.
 - Subscribe to bell, clipboard, size, name, disconnect and reconnect events.
 
 Invariants:
 
-- Every operation returns within the handle's timeout.
+- Every operation returns within the handle's timeout; `wait_until_still` within its own limit plus that timeout.
 - An unparseable chord returns `InvalidChord` and sends nothing.
+- A screen that keeps changing past the limit is an answer (`KeptChanging`), not an error.
 - The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib and crypto and decides no protocol behaviour.
 
 Side effects:

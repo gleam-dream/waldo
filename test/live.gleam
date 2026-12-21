@@ -14,6 +14,7 @@ import waldo/config.{
 import waldo/error
 import waldo/event
 import waldo/image
+import waldo/internal/native
 
 @external(erlang, "live_ffi", "sh")
 fn sh(command: String) -> String
@@ -93,6 +94,7 @@ pub fn main() -> Nil {
   logins()
   screenshots()
   keyboard()
+  stillness()
   pointer()
   clipboard()
   resizing()
@@ -225,6 +227,57 @@ fn keyboard() -> Nil {
   waldo.close(desktop)
 }
 
+/// Runs `work` and answers its result with the milliseconds it took.
+fn timed(work: fn() -> a) -> #(a, Int) {
+  let start = native.monotonic_ms()
+  let result = work()
+  #(result, native.monotonic_ms() - start)
+}
+
+fn stillness() -> Nil {
+  step("an idle screen is still, and a screenshot right after is prompt")
+  [15_900, 15_904]
+  |> each(fn(port) {
+    let assert Ok(desktop) = waldo.connect(server(port))
+    let #(still, took) =
+      timed(fn() { waldo.wait_until_still(desktop, 300, 5000) })
+    assert still == Ok(waldo.Still)
+    assert took >= 300 && took < 2000
+    // The wait's incremental request is still held by the server.
+    let #(shot, took) = timed(fn() { waldo.screenshot(desktop) })
+    let assert Ok(shot) = shot
+    assert took < 1000
+    assert image.pixel(shot, 200, 150) == Ok(#(255, 255, 255))
+    waldo.close(desktop)
+  })
+
+  step("a wait after typing ends once the output stops drawing")
+  let assert Ok(desktop) = waldo.connect(server(15_900))
+  let assert Ok(Nil) = waldo.click(desktop, 200, 150)
+  let assert Ok(Nil) = waldo.type_text(desktop, "seq 1 200\n")
+  let #(still, took) =
+    timed(fn() { waldo.wait_until_still(desktop, 300, 5000) })
+  assert still == Ok(waldo.Still)
+  assert took >= 300 && took < 5000
+  let assert Ok(Nil) = waldo.type_text(desktop, "clear\n")
+  let assert Ok(waldo.Still) = waldo.wait_until_still(desktop, 300, 5000)
+
+  step("a screen that keeps changing is reported at the limit")
+  exec(
+    "waldo-none",
+    "rm -f /tmp/stop-ticking; (xterm -geometry 20x2+400+420 -e sh -c \"while [ ! -e /tmp/stop-ticking ]; do date +%s%N; sleep 0.05; done\" >/dev/null 2>&1 &)",
+  )
+  process.sleep(1000)
+  let #(still, took) =
+    timed(fn() { waldo.wait_until_still(desktop, 300, 1500) })
+  assert still == Ok(waldo.KeptChanging)
+  assert took >= 1500 && took < 3000
+  exec("waldo-none", "touch /tmp/stop-ticking")
+  let assert Ok(waldo.Still) = waldo.wait_until_still(desktop, 300, 5000)
+  let assert Ok(_) = waldo.screenshot(desktop)
+  waldo.close(desktop)
+}
+
 fn pointer() -> Nil {
   step("pointer moves and clamps to the screen")
   let assert Ok(desktop) = waldo.connect(server(15_900))
@@ -276,8 +329,12 @@ fn clipboard() -> Nil {
       "waldo-none",
       "printf \"from server\" | xclip -selection clipboard -loops 1 >/dev/null 2>&1 &",
     )
-  let assert Ok(event.ClipboardChanged("from server")) =
-    process.receive(events, 5000)
+  // The server may first announce an older xterm selection.
+  await_event(
+    events,
+    fn(e) { e == event.ClipboardChanged("from server") },
+    5000,
+  )
   let assert Ok(Some("from server")) = waldo.clipboard(desktop)
   waldo.close(desktop)
 }
@@ -288,7 +345,7 @@ fn resizing() -> Nil {
   let events = process.new_subject()
   let assert Ok(Nil) = waldo.subscribe(desktop, events)
   let assert Ok(Nil) = waldo.resize(desktop, 1024, 768)
-  let assert Ok(event.Resized(1024, 768)) = process.receive(events, 5000)
+  await_event(events, fn(e) { e == event.Resized(1024, 768) }, 5000)
   let assert Ok(shot) = waldo.screenshot(desktop)
   assert shot.width == 1024 && shot.height == 768
   let assert Ok(Nil) = waldo.resize(desktop, 800, 600)
@@ -304,7 +361,7 @@ fn events_and_drops() -> Nil {
   let assert Ok(Nil) = waldo.subscribe(desktop, events)
   let assert Ok(Nil) = waldo.click(desktop, 200, 150)
   let assert Ok(Nil) = waldo.type_text(desktop, "printf \"\\a\"\n")
-  let assert Ok(event.Bell) = process.receive(events, 5000)
+  await_event(events, fn(e) { e == event.Bell }, 5000)
 
   step("close ends the connection; closing twice is harmless")
   waldo.close(desktop)

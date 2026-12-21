@@ -9,7 +9,7 @@ Overview: The actor that owns one session, and the handshake it runs: version, s
 Interface:
 
 - Log in for a configuration, answering the session or a typed error; choose security types and VeNCrypt subtypes.
-- Serve captures, input batches, clipboard, describe and resize requests.
+- Serve captures, input batches, clipboard, describe and resize requests, and waits for a still screen.
 - Add and remove event subscribers, monitoring each.
 - Close on request, on its owner's exit, or on a drop.
 
@@ -19,6 +19,8 @@ Invariants:
 - A failed login closes the socket before returning.
 - Only this process reads or writes the socket and the zlib streams.
 - Captures that arrive while a request is in flight are served by the next request, never by the one already sent.
+- A capture never waits on a request sent for a still-screen wait: it sends its own full request at once, and while that wait's request is outstanding only an update that paints the whole screen and began after the capture asked serves it.
+- A wait for a still screen answers by its limit, whether or not the server sends anything.
 - On a drop every waiting caller is answered before the session state is discarded.
 - A supervised connection never stops on a drop or a failed login; it retries with backoff capped at 30 s.
 
@@ -26,7 +28,7 @@ Side effects:
 
 - Opens, writes and upgrades the socket; timers for retries and reconnects.
 
-Verification: Unit tests for the choice of security. The live suite: every login type, wrong credentials, TLS policy, drops, owner exit, and supervised reconnect through a restart and a long outage.
+Verification: Unit tests for the choice of security, and a scripted server that pauses inside an update during a still-screen wait. The live suite: every login type, wrong credentials, TLS policy, drops, owner exit, supervised reconnect through a restart and a long outage, and a still-screen wait on an idle screen, after a change and on a screen that keeps changing.
 
 Source: [docs/design/design.typ#unit-connection](../../../docs/design/design.typ#unit-connection)
 
