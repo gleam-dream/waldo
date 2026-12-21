@@ -329,8 +329,12 @@ fn clipboard() -> Nil {
       "waldo-none",
       "printf \"from server\" | xclip -selection clipboard -loops 1 >/dev/null 2>&1 &",
     )
-  let assert Ok(event.ClipboardChanged("from server")) =
-    process.receive(events, 5000)
+  // The server may first announce an older xterm selection.
+  await_event(
+    events,
+    fn(e) { e == event.ClipboardChanged("from server") },
+    5000,
+  )
   let assert Ok(Some("from server")) = waldo.clipboard(desktop)
   waldo.close(desktop)
 }
@@ -341,7 +345,7 @@ fn resizing() -> Nil {
   let events = process.new_subject()
   let assert Ok(Nil) = waldo.subscribe(desktop, events)
   let assert Ok(Nil) = waldo.resize(desktop, 1024, 768)
-  let assert Ok(event.Resized(1024, 768)) = process.receive(events, 5000)
+  await_event(events, fn(e) { e == event.Resized(1024, 768) }, 5000)
   let assert Ok(shot) = waldo.screenshot(desktop)
   assert shot.width == 1024 && shot.height == 768
   let assert Ok(Nil) = waldo.resize(desktop, 800, 600)
@@ -357,7 +361,7 @@ fn events_and_drops() -> Nil {
   let assert Ok(Nil) = waldo.subscribe(desktop, events)
   let assert Ok(Nil) = waldo.click(desktop, 200, 150)
   let assert Ok(Nil) = waldo.type_text(desktop, "printf \"\\a\"\n")
-  let assert Ok(event.Bell) = process.receive(events, 5000)
+  await_event(events, fn(e) { e == event.Bell }, 5000)
 
   step("close ends the connection; closing twice is harmless")
   waldo.close(desktop)
