@@ -364,7 +364,8 @@ pub fn resize(desktop: Desktop, width: Int, height: Int) -> Result(Nil, Error) {
 // --- Events ----------------------------------------------------------------
 
 /// Sends the connection's events to `subscriber` until it unsubscribes or
-/// its process exits.
+/// its process exits. A process that later takes over the subscriber's name
+/// must subscribe again.
 pub fn subscribe(
   desktop: Desktop,
   subscriber: Subject(Event),
