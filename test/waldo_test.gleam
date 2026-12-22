@@ -1,4 +1,5 @@
 import gleam/bit_array
+import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
 import gleeunit
@@ -8,6 +9,7 @@ import waldo/config.{
   SystemCertificates, Unverified,
 }
 import waldo/error
+import waldo/event
 import waldo/image.{Image}
 import waldo/internal/handshake
 import waldo/internal/native
@@ -345,4 +347,32 @@ pub fn the_connect_timeout_covers_the_tls_handshake_test() {
   // Starting the connection process is given up 1000 ms after the connect
   // timeout, so a login that ends by itself ends before that.
   assert native.monotonic_ms() - start < 1000
+}
+
+pub fn a_named_subscriber_that_exited_is_forgotten_test() {
+  let port = serve_idle()
+  let assert Ok(desktop) =
+    waldo.connect(Config(..config.new("127.0.0.1"), port:))
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+
+  let subscribed = process.new_subject()
+  let pid =
+    process.spawn_unlinked(fn() {
+      let name = process.new_name("waldo_subscriber")
+      let assert Ok(Nil) = process.register(process.self(), name)
+      let assert Ok(Nil) = waldo.subscribe(desktop, process.named_subject(name))
+      process.send(subscribed, Nil)
+    })
+  let monitor = process.monitor(pid)
+  let assert Ok(Nil) = process.receive(subscribed, 1000)
+  let assert Ok(_) =
+    process.new_selector()
+    |> process.select_specific_monitor(monitor, fn(down) { down })
+    |> process.selector_receive(1000)
+
+  // The newest subscriber is told first; the one still there hears of the
+  // close only if the connection survives telling the other.
+  waldo.close(desktop)
+  let assert Ok(event.Disconnected(_)) = process.receive(events, 1000)
 }
