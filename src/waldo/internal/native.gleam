@@ -49,6 +49,7 @@ pub fn upgrade_tls(
   verification: Verification,
   server_name: Option(String),
   anonymous: Bool,
+  timeout: Int,
 ) -> Result(Socket, String)
 
 @external(erlang, "waldo_ffi", "classify")

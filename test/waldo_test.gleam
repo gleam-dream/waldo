@@ -7,6 +7,7 @@ import waldo/config.{
   Account, Config, Disabled, NoCredentials, Opportunistic, Password, Required,
   SystemCertificates, Unverified,
 }
+import waldo/error
 import waldo/image.{Image}
 import waldo/internal/handshake
 import waldo/internal/native
@@ -302,7 +303,7 @@ pub fn still_verdict_test() {
   assert session.still_verdict(4900, 300, 5000, 5000) == Some(False)
 }
 
-@external(erlang, "split_update_ffi", "serve")
+@external(erlang, "scripted_server_ffi", "split_update")
 fn serve_split_update(before: Int, between: Int) -> Int
 
 pub fn a_rectangle_restarts_the_quiet_period_before_its_update_ends_test() {
@@ -316,4 +317,32 @@ pub fn a_rectangle_restarts_the_quiet_period_before_its_update_ends_test() {
   assert waldo.wait_until_still(desktop, 400, 5000) == Ok(waldo.Still)
   assert native.monotonic_ms() - start >= 800
   waldo.close(desktop)
+}
+
+// --- Connections -----------------------------------------------------------
+
+@external(erlang, "scripted_server_ffi", "idle")
+fn serve_idle() -> Int
+
+@external(erlang, "scripted_server_ffi", "stalled_tls")
+fn serve_stalled_tls() -> Int
+
+pub fn a_tcp_connect_that_runs_out_of_time_is_a_timeout_test() {
+  let port = serve_idle()
+  assert waldo.connect(
+      Config(..config.new("127.0.0.1"), port:, connect_timeout: 0),
+    )
+    == Error(error.Timeout)
+}
+
+pub fn the_connect_timeout_covers_the_tls_handshake_test() {
+  let port = serve_stalled_tls()
+  let start = native.monotonic_ms()
+  assert waldo.connect(
+      Config(..config.new("127.0.0.1"), port:, connect_timeout: 300),
+    )
+    == Error(error.Timeout)
+  // Starting the connection process is given up 1000 ms after the connect
+  // timeout, so a login that ends by itself ends before that.
+  assert native.monotonic_ms() - start < 1000
 }
