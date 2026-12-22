@@ -376,11 +376,8 @@ pub fn subscribe(
 /// Stops sending events to `subscriber`. Does nothing when the connection
 /// is not running.
 pub fn unsubscribe(desktop: Desktop, subscriber: Subject(Event)) -> Nil {
-  // Sending to a name nobody holds raises; resolve it first.
-  case process.subject_owner(desktop.subject) {
-    Ok(_) -> process.send(desktop.subject, session.Unsubscribe(subscriber))
-    Error(Nil) -> Nil
-  }
+  let _ = native.try_send(desktop.subject, session.Unsubscribe(subscriber))
+  Nil
 }
 
 // --- Plumbing --------------------------------------------------------------
@@ -395,21 +392,26 @@ fn call(
   desktop: Desktop,
   make: fn(Subject(Result(a, Error))) -> session.Message,
 ) -> Result(a, Error) {
+  let not_running = Error(error.Disconnected("the connection is not running"))
   case process.subject_owner(desktop.subject) {
-    Error(Nil) -> Error(error.Disconnected("the connection is not running"))
+    Error(Nil) -> not_running
     Ok(pid) -> {
       let reply = process.new_subject()
       let monitor = process.monitor(pid)
-      process.send(desktop.subject, make(reply))
-      let selector =
-        process.new_selector()
-        |> process.select(reply)
-        |> process.select_specific_monitor(monitor, fn(_) {
-          Error(error.Disconnected("the connection is closed"))
-        })
-      let result = case process.selector_receive(selector, desktop.timeout) {
-        Ok(result) -> result
-        Error(Nil) -> Error(error.Timeout)
+      let result = case native.try_send(desktop.subject, make(reply)) {
+        Error(Nil) -> not_running
+        Ok(Nil) -> {
+          let selector =
+            process.new_selector()
+            |> process.select(reply)
+            |> process.select_specific_monitor(monitor, fn(_) {
+              Error(error.Disconnected("the connection is closed"))
+            })
+          case process.selector_receive(selector, desktop.timeout) {
+            Ok(result) -> result
+            Error(Nil) -> Error(error.Timeout)
+          }
+        }
       }
       process.demonitor_process(monitor)
       result

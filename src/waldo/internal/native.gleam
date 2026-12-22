@@ -1,6 +1,7 @@
 //// Typed bindings to `waldo_ffi`. Nothing here decides protocol behaviour.
 
 import gleam/dynamic.{type Dynamic}
+import gleam/erlang/process.{type Name, type Subject}
 import gleam/option.{type Option}
 
 pub type Socket
@@ -114,3 +115,18 @@ pub fn latin1_to_string(data: BitArray) -> String
 
 @external(erlang, "waldo_ffi", "monotonic_ms")
 pub fn monotonic_ms() -> Int
+
+/// Sends `message` to `subject`, or answers `Error(Nil)` when the subject is
+/// a name nobody holds, where `process.send` raises.
+pub fn try_send(
+  subject: Subject(message),
+  message: message,
+) -> Result(Nil, Nil) {
+  case process.subject_name(subject) {
+    Ok(name) -> send_to_name(name, message)
+    Error(Nil) -> Ok(process.send(subject, message))
+  }
+}
+
+@external(erlang, "waldo_ffi", "send_to_name")
+fn send_to_name(name: Name(message), message: message) -> Result(Nil, Nil)

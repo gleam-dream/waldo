@@ -1125,11 +1125,8 @@ fn shutdown(state: State, reason: Error) -> Nil {
 fn notify(state: State, event: Event) -> Nil {
   list.each(state.subscribers, fn(entry) {
     // A named subscriber may have exited before its monitor's message is
-    // read, and sending to a name nobody holds raises.
-    case process.subject_owner(entry.0) {
-      Ok(_) -> process.send(entry.0, event)
-      Error(Nil) -> Nil
-    }
+    // read; there is nobody to tell then.
+    native.try_send(entry.0, event)
   })
 }
 

@@ -206,8 +206,11 @@
         [An unparseable chord returns `InvalidChord` and sends nothing.],
         [A screen that keeps changing past the limit is an answer
           (`KeptChanging`), not an error.],
-        [The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib and
-          crypto and decides no protocol behaviour.],
+        [The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib, crypto
+          and a send to a registered name, and decides no protocol
+          behaviour.],
+        [A name released just before a send never crashes the sender: a call
+          answers `Disconnected`, and an event is dropped.],
       ),
       side-effects: ([Messages to the connection process only.],),
       verification: [Unit tests for keys and images; the live suite drives
