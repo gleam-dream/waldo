@@ -206,8 +206,11 @@
         [An unparseable chord returns `InvalidChord` and sends nothing.],
         [A screen that keeps changing past the limit is an answer
           (`KeptChanging`), not an error.],
-        [The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib and
-          crypto and decides no protocol behaviour.],
+        [The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib, crypto
+          and a send to a registered name, and decides no protocol
+          behaviour.],
+        [A name released just before a send never crashes the sender: a call
+          answers `Disconnected`, and an event is dropped.],
       ),
       side-effects: ([Messages to the connection process only.],),
       verification: [Unit tests for keys and images; the live suite drives
@@ -237,6 +240,8 @@
       invariants: (
         [`Required` encryption accepts only VeNCrypt TLS subtypes, and
           anonymous TLS only when verification is `Unverified`.],
+        [One limit, the connect timeout, covers the whole login, TLS
+          included, and running out of it is always a `Timeout`.],
         [A failed login closes the socket before returning.],
         [Only this process reads or writes the socket and the zlib streams.],
         [Captures that arrive while a request is in flight are served by the
@@ -249,6 +254,8 @@
           server sends anything.],
         [On a drop every waiting caller is answered before the session state
           is discarded.],
+        [A subscriber is forgotten when its process exits; a process that
+          takes over its name must subscribe again.],
         [A supervised connection never stops on a drop or a failed login; it
           retries with backoff capped at 30 s.],
       ),
@@ -256,8 +263,10 @@
         [Opens, writes and upgrades the socket; timers for retries and
           reconnects.],
       ),
-      verification: [Unit tests for the choice of security, and a scripted
-        server that pauses inside an update during a still-screen wait. The live suite:
+      verification: [Unit tests for the choice of security, the connect
+        timeout during TCP and TLS, the exit of a named subscriber, and a
+        scripted server that pauses inside an update during a still-screen
+        wait. The live suite:
         every login type, wrong credentials, TLS policy, drops, owner exit,
         supervised reconnect through a restart and a long outage, and a
         still-screen wait on an idle screen, after a change and on a screen

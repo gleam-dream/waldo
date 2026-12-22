@@ -344,11 +344,11 @@ fn waiting(dormant: Dormant, message: Message) -> actor.Next(Actor, Message) {
       }
     FromSocket(_) | Retry(_) | CheckStill -> actor.continue(Waiting(dormant))
     AwaitStill(reply:, ..) -> answer(dormant, reply, unavailable(dormant))
-    ProcessDown(process.ProcessDown(pid:, ..)) ->
+    ProcessDown(process.ProcessDown(monitor:, ..)) ->
       actor.continue(Waiting(
         Dormant(
           ..dormant,
-          subscribers: drop_subscriber(dormant.subscribers, pid),
+          subscribers: drop_subscriber(dormant.subscribers, monitor),
         ),
       ))
     ProcessDown(process.PortDown(..)) -> actor.continue(Waiting(dormant))
@@ -416,13 +416,13 @@ fn remove_subscriber(
   kept
 }
 
+/// Forgets the subscriber whose monitor fired. Its subject cannot tell: a
+/// named one has no owner once its process has exited.
 fn drop_subscriber(
   subscribers: List(#(Subject(Event), process.Monitor)),
-  pid: Pid,
+  monitor: process.Monitor,
 ) -> List(#(Subject(Event), process.Monitor)) {
-  list.filter(subscribers, fn(entry) {
-    process.subject_owner(entry.0) != Ok(pid)
-  })
+  list.filter(subscribers, fn(entry) { entry.1 != monitor })
 }
 
 // --- Connected -------------------------------------------------------------
@@ -446,7 +446,7 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
       fail(state, error.Disconnected(reason))
     FromSocket(native.Unrecognised) -> keep(state)
 
-    ProcessDown(process.ProcessDown(pid:, ..)) ->
+    ProcessDown(process.ProcessDown(monitor:, pid:, ..)) ->
       case state.mode {
         Owned(owner) if owner == pid -> {
           shutdown(state, error.Disconnected("the owning process exited"))
@@ -454,7 +454,10 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
         }
         _ ->
           keep(
-            State(..state, subscribers: drop_subscriber(state.subscribers, pid)),
+            State(
+              ..state,
+              subscribers: drop_subscriber(state.subscribers, monitor),
+            ),
           )
       }
     ProcessDown(process.PortDown(..)) -> keep(state)
@@ -1120,7 +1123,11 @@ fn shutdown(state: State, reason: Error) -> Nil {
 }
 
 fn notify(state: State, event: Event) -> Nil {
-  list.each(state.subscribers, fn(entry) { process.send(entry.0, event) })
+  list.each(state.subscribers, fn(entry) {
+    // A named subscriber may have exited before its monitor's message is
+    // read; there is nobody to tell then.
+    native.try_send(entry.0, event)
+  })
 }
 
 pub fn describe_error(error: Error) -> String {

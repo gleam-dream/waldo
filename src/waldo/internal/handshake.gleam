@@ -65,12 +65,7 @@ pub fn run(config: Config) -> Result(Session, Error) {
   let deadline = native.monotonic_ms() + config.connect_timeout
   use socket <- result.try(
     native.connect(config.host, config.port, config.connect_timeout)
-    |> result.map_error(fn(reason) {
-      case reason {
-        "timeout" -> Timeout
-        _ -> ConnectionFailed(reason)
-      }
-    }),
+    |> result.map_error(socket_error),
   )
   case login(Link(socket, deadline), config) {
     Ok(session) -> Ok(session)
@@ -531,9 +526,21 @@ fn upgrade(
   verification: native.Verification,
   anonymous: Bool,
 ) -> Result(Link, Error) {
-  native.upgrade_tls(link.socket, verification, Some(config.host), anonymous)
+  use remaining <- result.try(remaining(link))
+  native.upgrade_tls(
+    link.socket,
+    verification,
+    Some(config.host),
+    anonymous,
+    remaining,
+  )
   |> result.map(fn(socket) { Link(..link, socket:) })
-  |> result.map_error(fn(reason) { ConnectionFailed("TLS: " <> reason) })
+  |> result.map_error(fn(reason) {
+    case reason {
+      "timeout" -> Timeout
+      _ -> ConnectionFailed("TLS: " <> reason)
+    }
+  })
 }
 
 fn words(bytes: BitArray, acc: List(Int)) -> List(Int) {
@@ -551,18 +558,24 @@ fn send(link: Link, data: BitArray) -> Result(Nil, Error) {
 }
 
 fn receive(link: Link, length: Int) -> Result(BitArray, Error) {
-  let remaining = link.deadline - native.monotonic_ms()
-  case remaining <= 0 {
-    True -> Error(Timeout)
-    False ->
-      native.recv(link.socket, length, remaining)
-      |> result.map_error(fn(reason) {
-        case reason {
-          "timeout" -> Timeout
-          "closed" -> ConnectionFailed("the server closed the connection")
-          _ -> ConnectionFailed(reason)
-        }
-      })
+  use remaining <- result.try(remaining(link))
+  native.recv(link.socket, length, remaining)
+  |> result.map_error(socket_error)
+}
+
+/// Milliseconds left for the login, or `Timeout` when none are.
+fn remaining(link: Link) -> Result(Int, Error) {
+  case link.deadline - native.monotonic_ms() {
+    remaining if remaining > 0 -> Ok(remaining)
+    _ -> Error(Timeout)
+  }
+}
+
+fn socket_error(reason: String) -> Error {
+  case reason {
+    "timeout" -> Timeout
+    "closed" -> ConnectionFailed("the server closed the connection")
+    _ -> ConnectionFailed(reason)
   }
 }
 

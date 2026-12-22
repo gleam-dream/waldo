@@ -1,5 +1,5 @@
-%% Native bindings for waldo: sockets, TLS upgrade, zlib, crypto primitives
-%% and a few binary helpers. Protocol logic lives in Gleam; this module only
+%% Native bindings for waldo: sockets, TLS upgrade, zlib, crypto primitives,
+%% a send to a registered name and a few binary helpers. Protocol logic lives in Gleam; this module only
 %% converts between Erlang terms and the shapes the Gleam code expects.
 -module(waldo_ffi).
 
@@ -9,7 +9,7 @@
     recv/3,
     activate/1,
     close/1,
-    upgrade_tls/4,
+    upgrade_tls/5,
     classify/1,
     inflate_open/0,
     inflate/2,
@@ -27,7 +27,8 @@
     rgbx_to_rgb/1,
     rgb_to_rgbx/1,
     latin1_to_string/1,
-    monotonic_ms/0
+    monotonic_ms/0,
+    send_to_name/2
 ]).
 
 %% A socket is {tcp, Port} or {tls, SslSocket}, opaque to Gleam.
@@ -69,15 +70,15 @@ close({tls, S}) ->
 
 %% Verification is {verify_peer, CaSource} or verify_none; Anonymous selects
 %% anonymous Diffie-Hellman suites, which authenticate no server.
-upgrade_tls({tcp, S}, Verification, ServerName, Anonymous) ->
+upgrade_tls({tcp, S}, Verification, ServerName, Anonymous, Timeout) ->
     _ = application:ensure_all_started(ssl),
     %% Failures return as values with their reason; skip the alert reports.
     Options = [{log_level, error} | tls_options(Verification, ServerName, Anonymous)],
-    case ssl:connect(S, Options, 15000) of
+    case ssl:connect(S, Options, Timeout) of
         {ok, Tls} -> {ok, {tls, Tls}};
         {error, Reason} -> {error, reason(Reason)}
     end;
-upgrade_tls({tls, _}, _, _, _) ->
+upgrade_tls({tls, _}, _, _, _, _) ->
     {error, <<"already encrypted">>}.
 
 tls_options(_, _, true) ->
@@ -173,17 +174,29 @@ latin1_to_string(Bin) ->
 
 monotonic_ms() -> erlang:monotonic_time(millisecond).
 
+%% Looks the name up once and sends to the process found, so the name cannot
+%% go missing in between. {Name, Message} is what a gleam_erlang named subject
+%% receives.
+send_to_name(Name, Message) ->
+    case whereis(Name) of
+        undefined ->
+            {error, nil};
+        Pid ->
+            Pid ! {Name, Message},
+            {ok, nil}
+    end.
+
 result(ok) -> {ok, nil};
 result({error, Reason}) -> {error, reason(Reason)}.
 
 recv_result({ok, Data}) -> {ok, Data};
-recv_result({error, timeout}) -> {error, <<"timeout">>};
-recv_result({error, closed}) -> {error, <<"closed">>};
 recv_result({error, Reason}) -> {error, reason(Reason)}.
 
+%% An atom that names no POSIX error, such as timeout or closed, is its own
+%% text; the handshake matches on those two.
 reason(Reason) when is_atom(Reason) ->
     case inet:format_error(Reason) of
-        "unknown POSIX error" -> atom_to_binary(Reason);
+        "unknown POSIX error" ++ _ -> atom_to_binary(Reason);
         Text -> unicode:characters_to_binary(Text)
     end;
 reason(Reason) ->
