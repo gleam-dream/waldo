@@ -92,6 +92,26 @@
       [Protocol parsing, decoding and the #term("term-framebuffer") are pure
         functions over bytes; only the connection and login perform I/O.],
     )
+    #state-machine(
+      title: "A supervised connection waits and retries where an owned one closes",
+      accent: accent,
+      states: ("connecting", "connected", "waiting", "closed"),
+      initial: "connecting",
+      accepting: ("closed",),
+      transitions: (
+        ("connecting", "connected", "logged in"),
+        ("connecting", "waiting", "supervised: login fails"),
+        ("connecting", "closed", "owned: login fails"),
+        ("connected", "waiting", "supervised: drop"),
+        ("connected", "closed", "close, or owned: drop or owner exit"),
+        ("waiting", "connecting", "backoff ends"),
+        ("waiting", "closed", "close"),
+      ),
+      caption: [While waiting, a supervised connection keeps its subscribers
+        and the last clipboard text. It answers operations that need the
+        server with `Disconnected` at once instead of holding them until the
+        next login.],
+    )
   ])
 
   #section(title: "End-to-end walkthrough", lead: "Connect, look, act, look again.", body: [
@@ -120,7 +140,41 @@
     #term("term-still") for the quiet period, or reports that it kept
     changing until the limit. The connection keeps one incremental request
     outstanding while anyone waits, which the server holds until something
-    changes, and times the gaps between updates with pixels (#adr(4)).
+    changes, and times the gaps between rectangles with pixels (#adr(4)).
+
+    #sequence(
+      title: "A screenshot never waits behind a held request",
+      accent: accent,
+      participants: (
+        (id: "caller", label: "Caller", shape: "participant"),
+        (id: "connection", label: "Connection", shape: "control"),
+        (id: "server", label: "VNC server", shape: "participant"),
+      ),
+      steps: (
+        seq-msg("caller", "connection", "wait until still"),
+        seq-msg("connection", "server", "incremental request"),
+        seq-loop("while the screen changes", (
+          seq-msg("server", "connection", "changed pixels", dashed: true),
+          seq-msg("connection", "server", "next incremental request"),
+        )),
+        seq-note("server", [Holds the last request: nothing changes.]),
+        seq-msg("connection", "caller", "still, after the quiet period", dashed: true),
+        seq-msg("caller", "connection", "click"),
+        seq-msg("connection", "server", "pointer events"),
+        seq-msg("caller", "connection", "screenshot"),
+        seq-msg("connection", "server", "full request, sent at once"),
+        seq-opt("the held request is answered first", (
+          seq-msg("server", "connection", "part of the screen", dashed: true),
+          seq-note("connection", [Serves no screenshot.]),
+        )),
+        seq-msg("server", "connection", "whole screen", dashed: true),
+        seq-msg("connection", "caller", "screenshot", dashed: true),
+      ),
+      caption: [The request left over from the wait may be answered with
+        pixels older than the click, so only an update that paints the whole
+        screen serves the screenshot. The pending ledger records the case
+        this rule cannot tell apart.],
+    )
 
     *Drop.* When the server or network ends the session, waiting callers get
     `Disconnected`, subscribers get a `Disconnected` event, and an owned
