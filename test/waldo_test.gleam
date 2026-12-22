@@ -326,6 +326,9 @@ pub fn a_rectangle_restarts_the_quiet_period_before_its_update_ends_test() {
 @external(erlang, "scripted_server_ffi", "idle")
 fn serve_idle() -> Int
 
+@external(erlang, "scripted_server_ffi", "bells")
+fn serve_bells(count: Int) -> Int
+
 @external(erlang, "scripted_server_ffi", "stalled_tls")
 fn serve_stalled_tls() -> Int
 
@@ -375,4 +378,93 @@ pub fn a_named_subscriber_that_exited_is_forgotten_test() {
   // close only if the connection survives telling the other.
   waldo.close(desktop)
   let assert Ok(event.Disconnected(_)) = process.receive(events, 1000)
+}
+
+// --- Names that come and go -------------------------------------------------
+
+// A name can be released between finding its process and sending to it. One
+// process releases and retakes the name without pause, so that thousands of
+// sends are sure to meet the gap.
+const sends = 20_000
+
+pub fn an_event_for_a_name_released_before_the_send_is_dropped_test() {
+  let port = serve_bells(sends)
+  let assert Ok(desktop) =
+    waldo.connect(Config(..config.new("127.0.0.1"), port:))
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let name = process.new_name("waldo_flickering_subscriber")
+  use <- while_flickering(name, fn() {
+    let assert Ok(Nil) = waldo.subscribe(desktop, process.named_subject(name))
+    Nil
+  })
+
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert count_bells(events, 0) == sends
+  waldo.close(desktop)
+}
+
+pub fn a_call_to_a_name_released_before_the_send_is_disconnected_test() {
+  let name = process.new_name("waldo_flickering_connection")
+  use <- while_flickering(name, fn() { Nil })
+  use <- repeat(sends)
+  // Found, the process never answers.
+  case waldo.info(waldo.named(name, 0)) {
+    Error(error.Timeout) -> Nil
+    other -> {
+      assert other == Error(error.Disconnected("the connection is not running"))
+      Nil
+    }
+  }
+}
+
+pub fn unsubscribing_from_a_name_released_before_the_send_does_nothing_test() {
+  let name = process.new_name("waldo_flickering_connection")
+  let events = process.new_subject()
+  use <- while_flickering(name, fn() { Nil })
+  use <- repeat(sends)
+  waldo.unsubscribe(waldo.named(name, 0), events)
+}
+
+/// Runs `body` while a process that ran `prepare` under `name` keeps
+/// releasing and retaking it.
+fn while_flickering(
+  name: process.Name(message),
+  prepare: fn() -> Nil,
+  body: fn() -> Nil,
+) -> Nil {
+  let ready = process.new_subject()
+  let pid =
+    process.spawn_unlinked(fn() {
+      let assert Ok(Nil) = process.register(process.self(), name)
+      prepare()
+      process.send(ready, Nil)
+      flicker(name)
+    })
+  let assert Ok(Nil) = process.receive(ready, 1000)
+  body()
+  process.kill(pid)
+}
+
+fn flicker(name: process.Name(message)) -> Nil {
+  let assert Ok(Nil) = process.unregister(name)
+  let assert Ok(Nil) = process.register(process.self(), name)
+  flicker(name)
+}
+
+fn repeat(times: Int, body: fn() -> Nil) -> Nil {
+  case times {
+    0 -> Nil
+    _ -> {
+      body()
+      repeat(times - 1, body)
+    }
+  }
+}
+
+fn count_bells(events: process.Subject(event.Event), seen: Int) -> Int {
+  case process.receive(events, 1000) {
+    Ok(event.Bell) -> count_bells(events, seen + 1)
+    _ -> seen
+  }
 }

@@ -1,7 +1,7 @@
 %% Scripted RFB servers, each for one connection, for what real servers do too
 %% fast or never. Each returns its port.
 -module(scripted_server_ffi).
--export([split_update/2, idle/0, stalled_tls/0]).
+-export([split_update/2, idle/0, bells/1, stalled_tls/0]).
 
 -define(SIZE, 4).
 
@@ -21,6 +21,14 @@ split_update(Before, Between) ->
 %% Logs the client in, sends the first screen and nothing more.
 idle() ->
     serve(fun log_in/1).
+
+%% Rings the bell Count times once the pointer moves to 1, 1.
+bells(Count) ->
+    serve(fun(Socket) ->
+        Rest = log_in(Socket),
+        _ = until(Socket, <<5, 0, 1:16, 1:16>>, Rest),
+        ok = gen_tcp:send(Socket, binary:copy(<<2>>, Count))
+    end).
 
 %% Agrees on VeNCrypt with anonymous TLS, then never answers the TLS handshake.
 stalled_tls() ->
