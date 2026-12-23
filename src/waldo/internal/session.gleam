@@ -492,24 +492,32 @@ fn take_capture(
   case state.request {
     Some(_) -> keep(State(..state, queued: [reply, ..state.queued]))
     None ->
-      case transmit(state, update_request(state, incremental: False)) {
-        Ok(Nil) -> {
-          // An update under way: being read, or its first bytes (message
-          // type 0) buffered. A partial clipboard or bell message is not.
-          let by = case state.watch_pending, state.phase, state.buffer {
-            False, _, _ -> AnyUpdate
-            True, InUpdate(_), _ | True, Idle, <<0, _:bits>> ->
-              WholeScreenAfterThisUpdate
-            True, Idle, _ -> WholeScreen
-          }
-          keep(State(..state, request: Some(Request([reply], by))))
-        }
+      case request_screen(state, [reply]) {
+        Ok(state) -> keep(state)
         Error(error) -> {
           process.send(reply, Error(error))
           fail(state, error)
         }
       }
   }
+}
+
+/// Asks for the whole screen on behalf of `captures`. The one place that
+/// makes a `Request`, so that each knows what may answer it.
+fn request_screen(
+  state: State,
+  captures: List(Subject(Result(Capture, Error))),
+) -> Result(State, Error) {
+  // An update under way: being read, or its first bytes (message type 0)
+  // buffered. A partial clipboard or bell message is not.
+  let by = case state.watch_pending, state.phase, state.buffer {
+    False, _, _ -> AnyUpdate
+    True, InUpdate(_), _ | True, Idle, <<0, _:bits>> ->
+      WholeScreenAfterThisUpdate
+    True, Idle, _ -> WholeScreen
+  }
+  transmit(state, update_request(state, incremental: False))
+  |> result.replace(State(..state, request: Some(Request(captures, by))))
 }
 
 fn await_still(
@@ -615,25 +623,18 @@ fn begin_resize(
         [first, ..] -> [wire.Screen(..first, x: 0, y: 0, w: width, h: height)]
         [] -> [wire.Screen(id: 0, x: 0, y: 0, w: width, h: height, flags: 0)]
       }
-      let request = wire.set_desktop_size(width, height, screens)
-      // The server answers inside a framebuffer update, so one must be asked
-      // for; a full one, since the whole screen changes.
-      let #(bytes, outstanding) = case state.request {
-        Some(outstanding) -> #(request, outstanding)
-        None -> #(
-          bit_array.append(request, update_request(state, incremental: False)),
-          Request([], AnyUpdate),
-        )
+      let asked = case
+        transmit(state, wire.set_desktop_size(width, height, screens)),
+        state.request
+      {
+        Error(error), _ -> Error(error)
+        Ok(Nil), Some(_) -> Ok(state)
+        // The server answers inside a framebuffer update, so one must be
+        // asked for; a full one, since the whole screen changes.
+        Ok(Nil), None -> request_screen(state, [])
       }
-      case transmit(state, bytes) {
-        Ok(Nil) ->
-          Ok(
-            State(
-              ..state,
-              resizing: Requested(reply),
-              request: Some(outstanding),
-            ),
-          )
+      case asked {
+        Ok(state) -> Ok(State(..state, resizing: Requested(reply)))
         Error(error) -> {
           process.send(reply, Error(error))
           Error(error)
@@ -982,14 +983,13 @@ fn finish_painted_update(state: State) -> Result(State, Error) {
       begin_resize(State(..state, resizing: NotResizing), width, height, reply)
     NotResizing | Requested(_) -> Ok(state)
   })
-  let served =
-    State(..state, queued: [], request: Some(Request(state.queued, AnyUpdate)))
+  let served = State(..state, queued: [])
   case state.queued, state.request {
     [], _ -> Ok(state)
-    _, Some(_) -> Ok(served)
-    _, None ->
-      transmit(state, update_request(state, incremental: False))
-      |> result.replace(served)
+    // A resize has just asked for the screen; its answer serves them too.
+    captures, Some(request) ->
+      Ok(State(..served, request: Some(Request(..request, captures:))))
+    captures, None -> request_screen(served, captures)
   }
 }
 

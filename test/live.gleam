@@ -340,6 +340,14 @@ fn resizing() -> Nil {
   let assert Ok(Nil) = waldo.resize(desktop, 800, 600)
   let assert Ok(info) = waldo.info(desktop)
   assert info.width == 800
+  // The wait leaves a request the server holds; the resize is asked for on
+  // top of it, and the screenshot has to outlast both answers.
+  let assert Ok(_) = waldo.wait_until_still(desktop, 300, 3000)
+  let assert Ok(Nil) = waldo.resize(desktop, 1024, 768)
+  let assert Ok(Nil) = waldo.move(desktop, 10, 10)
+  let assert Ok(shot) = waldo.screenshot(desktop)
+  assert shot.width == 1024 && shot.height == 768
+  let assert Ok(Nil) = waldo.resize(desktop, 800, 600)
   waldo.close(desktop)
 }
 
