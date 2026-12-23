@@ -200,6 +200,49 @@ pub fn a_drop_answers_a_resize_before_the_first_screen_test() {
     == Ok(Error(error.Disconnected("the server closed the connection")))
 }
 
+pub fn a_screenshot_after_a_resize_shows_later_input_test() {
+  let resized = process.new_subject()
+  let size = scripted.desktop_size(0, 0, 4, 4)
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(scripted.update([size, scripted.square(4, old)])),
+        Await(scripted.incremental_request),
+        Await(wire.set_desktop_size(4, 4, [wire.Screen(7, 0, 0, 4, 4, 9)])),
+        Receive(scripted.full_request),
+        Tell(resized),
+        // Sent before the resize arrived, for the wait's request; the bell
+        // tells the test that it has been read.
+        Send(scripted.update([scripted.square(1, old)])),
+        Send(<<2>>),
+        // The second move comes once the screenshot has been asked for.
+        Await(wire.pointer_event(0, 2, 2)),
+        // The answer to the resize's request, drawn before the pointer moved.
+        Send(
+          scripted.update([
+            scripted.desktop_size(1, 0, 4, 4),
+            scripted.square(4, old),
+          ]),
+        ),
+        Await(scripted.full_request),
+        Send(scripted.update([scripted.square(4, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(waldo.Still) = waldo.wait_until_still(desktop, 1, 1000)
+  let resize = scripted.in_background(fn() { waldo.resize(desktop, 4, 4) })
+  let assert Ok(Nil) = process.receive(resized, 5000)
+  let assert Ok(event.Bell) = process.receive(events, 5000)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  let colour = scripted.in_background(fn() { screen_colour(desktop) })
+  let assert Ok(Nil) = waldo.move(desktop, 2, 2)
+  assert process.receive(colour, 5000) == Ok(<<0, 255, 0>>)
+  let assert Ok(Ok(Nil)) = process.receive(resize, 5000)
+  waldo.close(desktop)
+}
+
 pub fn a_resize_the_server_refuses_test() {
   let config =
     scripted.config([
