@@ -467,6 +467,25 @@ fn drain(events, seen) {
   }
 }
 
+pub fn subscribing_twice_tells_each_event_once_test() {
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(wire.pointer_event(0, 1, 1)),
+        Send(<<2>>),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(events, 5000) == Ok(event.Bell)
+  waldo.close(desktop)
+  let assert Ok(event.Disconnected(_)) = process.receive(events, 5000)
+  assert process.receive(events, 0) == Error(Nil)
+}
+
 // --- Logging in again -------------------------------------------------------
 
 @external(erlang, "scripted_ffi", "login_process")

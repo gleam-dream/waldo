@@ -26,7 +26,8 @@
     rgb_to_rgbx/1,
     latin1_to_string/1,
     monotonic_ms/0,
-    send_to_name/2
+    send_to_name/2,
+    send_named/3
 ]).
 
 %% A socket is {tcp, Port} or {tls, SslSocket}, opaque to Gleam.
@@ -167,9 +168,13 @@ send_to_name(Name, Message) ->
         undefined ->
             {error, nil};
         Pid ->
-            Pid ! {Name, Message},
+            send_named(Pid, Name, Message),
             {ok, nil}
     end.
+
+send_named(Pid, Name, Message) ->
+    Pid ! {Name, Message},
+    nil.
 
 result(ok) -> {ok, nil};
 result({error, Reason}) -> {error, reason(Reason)}.
