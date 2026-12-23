@@ -16,10 +16,6 @@ pub type Step {
   Await(BitArray)
   StartTls(with_certificate: Bool)
   Tell(Subject(Nil))
-  /// Reads nothing for this many milliseconds.
-  Sleep(Int)
-  /// The client's next bytes are exactly these, read at 4 MB a second.
-  ReceiveSlowly(BitArray)
   /// Goes on once this process has ended.
   Outlive(process.Pid)
   /// The client closes its connection.
