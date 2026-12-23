@@ -150,9 +150,9 @@ pub fn info(desktop: Desktop) -> Result(Info, Error) {
 
 /// A full picture of the screen. Each call asks the server for the whole
 /// screen, after every input sent before it, and waits until as many pixels as
-/// the screen has were painted since. In one rare case input from the last few
-/// milliseconds can be missing: when a late answer to an older request repaints
-/// the whole screen, which the protocol does not let a client tell apart.
+/// the screen has were painted since. The protocol does not say which request
+/// an update answers, so a late answer to an older one can be counted, and the
+/// picture can then miss recent input. ADR 6 in the repository lists when.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
   call(desktop, session.TakeCapture)
   |> result.map(fn(capture) {

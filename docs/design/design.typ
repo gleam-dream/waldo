@@ -44,10 +44,9 @@
     #invariant(title: "A screenshot answers a request made after the caller's earlier input", enforcement: "mechanism")[
       Input and requests travel in order on one socket. A #term("term-screenshot")
       is answered once as many pixels as the screen has were painted by
-      updates that began after its own full request (#adr(6)). One case
-      remains: RFB does not say which request an update answers, so late
-      pixels for an older request that repaint as much as the whole screen
-      can serve it and miss input from the last few milliseconds.
+      updates that began after its own full request. RFB does not say which
+      request an update answers, so that count can include older pixels, and
+      the screenshot can then miss recent input. #adr(6) lists when.
     ]
     #principle(title: "Choose the safest login the credentials allow")[
       The client picks among the server's offers by credentials and the
@@ -174,8 +173,8 @@
         seq-msg("connection", "caller", "screenshot", dashed: true),
       ),
       caption: [The request left over from the wait may be answered with
-        pixels older than the click, so only an update that paints the whole
-        screen serves the screenshot. #adr(6) records the case this rule
+        pixels older than the click, so the screenshot waits until as many
+        pixels as the screen has were painted. #adr(6) lists what this rule
         cannot tell apart.],
     )
 
@@ -257,8 +256,10 @@
         [A capture never waits on a request sent for a still-screen wait: it
           sends its own full request at once.],
         [A full request is answered once as many pixels as the screen has were
-          painted by updates that began after it (#adr(6)). If the screen
-          changes size first, the connection asks again for the new size.],
+          painted by updates that began after it (#adr(6)). The next
+          full request is sent only then. If the screen changes size first,
+          the part of the area still on the screen is awaited anew, and a
+          screen that grew is asked for again after that.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
         [On a drop every waiting caller is answered before the session state

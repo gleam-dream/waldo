@@ -6,7 +6,9 @@ import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
-import scripted.{Await, Closed, Drop, Outlive, Receive, Send, StartTls, Tell}
+import scripted.{
+  Await, AwaitUnless, Closed, Drop, Outlive, Receive, Send, StartTls, Tell,
+}
 import waldo
 import waldo/config.{Config, Required, Unverified}
 import waldo/error
@@ -211,13 +213,8 @@ pub fn a_screenshot_after_the_desktop_grew_shows_all_of_it_test() {
         Await(scripted.incremental_request),
         Await(wire.set_desktop_size(8, 8, [wire.Screen(7, 0, 0, 8, 8, 9)])),
         Await(scripted.full_request),
+        Send(scripted.update([scripted.desktop_size(1, 0, 8, 8)])),
         // The area that was asked for, before the desktop grew.
-        Send(
-          scripted.update([
-            scripted.desktop_size(1, 0, 8, 8),
-            scripted.square(4, old),
-          ]),
-        ),
         Send(scripted.update([scripted.square(4, old)])),
         Await(whole),
         Send(scripted.update([scripted.square(8, old)])),
@@ -231,6 +228,86 @@ pub fn a_screenshot_after_the_desktop_grew_shows_all_of_it_test() {
   let assert Ok(shot) = waldo.screenshot(waldo.with_timeout(desktop, 3000))
   assert #(shot.width, shot.height) == #(8, 8)
   assert shot.pixels == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 64))
+  waldo.close(desktop)
+}
+
+/// Resizes the 4 by 4 desktop to `size` by `size`, moves the pointer and takes
+/// a screenshot. The server confirms the size first; the pixels it still owes
+/// for the resize, and its answer to any request it read before the move, show
+/// the screen from before the move.
+fn screenshot_after_resizing_to(size: Int) -> BitArray {
+  let whole = <<3, 0, 0:32, size:16, size:16>>
+  let before = scripted.update([scripted.square(size, old)])
+  let after = scripted.update([scripted.square(size, new)])
+  let layout = [wire.Screen(7, 0, 0, size, size, 9)]
+  let first = [scripted.desktop_size(0, 0, 4, 4), scripted.square(4, old)]
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(scripted.update(first)),
+        Await(wire.set_desktop_size(size, size, layout)),
+        Await(scripted.full_request),
+        Send(scripted.update([scripted.desktop_size(1, 0, size, size)])),
+        AwaitUnless(
+          wire.pointer_event(0, 1, 1),
+          whole,
+          // Asked twice: the second answer comes after the screenshot's
+          // own request.
+          asked: [Send(before), Await(whole), Send(before)],
+          otherwise: [Send(before), Await(whole)],
+        ),
+        Send(after),
+        Await(whole),
+        Send(after),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert waldo.resize(desktop, size, size) == Ok(Nil)
+  // The connection has the screenshot's request before the owed pixels.
+  let assert Ok(Nil) = waldo.move(desktop, 0, 1)
+  let shot = scripted.in_background(fn() { screen(desktop, size) })
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  let assert Ok(pixels) = process.receive(shot, 10_000)
+  waldo.close(desktop)
+  pixels
+}
+
+fn screen(desktop: waldo.Desktop, size: Int) -> BitArray {
+  let assert Ok(shot) = waldo.screenshot(waldo.with_timeout(desktop, 5000))
+  assert #(shot.width, shot.height) == #(size, size)
+  shot.pixels
+}
+
+pub fn a_screenshot_after_shrinking_shows_later_input_test() {
+  assert screenshot_after_resizing_to(2)
+    == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 4))
+}
+
+pub fn a_screenshot_after_growing_shows_later_input_test() {
+  assert screenshot_after_resizing_to(8)
+    == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 64))
+}
+
+/// The server answered in full just before the size changed, so it owes
+/// nothing more and only the retry brings the new screen.
+pub fn a_size_change_after_the_answer_is_asked_about_test() {
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(scripted.full_request),
+        Send(
+          scripted.update([
+            scripted.square(4, old),
+            scripted.desktop_size(0, 0, 2, 2),
+          ]),
+        ),
+        Await(<<3, 1, 0:32, 2:16, 2:16>>),
+        Send(scripted.update([scripted.square(2, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert screen(desktop, 2)
+    == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 4))
   waldo.close(desktop)
 }
 
