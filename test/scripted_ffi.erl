@@ -39,6 +39,16 @@ steps([{await, Bytes} | Steps] = All, Link, Seen) ->
         [_, Rest] -> steps(Steps, Link, Rest);
         [_] -> steps(All, Link, at_least(byte_size(Seen) + 1, Link, Seen))
     end;
+steps([{await_unless, Bytes, Request, Asked, Otherwise} | Steps] = All, Link, Seen) ->
+    case binary:split(Seen, Bytes) of
+        [Skipped, Rest] ->
+            Next = case binary:match(Skipped, Request) of
+                nomatch -> Otherwise;
+                _ -> Asked
+            end,
+            steps(Next ++ Steps, Link, Rest);
+        [_] -> steps(All, Link, at_least(byte_size(Seen) + 1, Link, Seen))
+    end;
 steps([{tell, Subject} | Steps], Link, Seen) ->
     gleam@erlang@process:send(Subject, nil),
     steps(Steps, Link, Seen);

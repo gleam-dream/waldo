@@ -16,6 +16,14 @@ pub type Step {
   Await(BitArray)
   StartTls(with_certificate: Bool)
   Tell(Subject(Nil))
+  /// Skips to `bytes`, then plays `asked` if `request` was among what it
+  /// skipped and `otherwise` if not.
+  AwaitUnless(
+    bytes: BitArray,
+    request: BitArray,
+    asked: List(Step),
+    otherwise: List(Step),
+  )
   Drop
 }
 
