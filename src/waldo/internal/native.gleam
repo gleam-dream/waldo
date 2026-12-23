@@ -1,7 +1,7 @@
 //// Typed bindings to `waldo_ffi` and to Erlang itself. Nothing here decides protocol behaviour.
 
 import gleam/dynamic.{type Dynamic}
-import gleam/erlang/process.{type Name, type Subject}
+import gleam/erlang/process.{type Name, type Pid, type Subject}
 import waldo/config.{type TlsVerification}
 
 pub type Socket
@@ -50,6 +50,11 @@ pub fn activate(socket: Socket) -> Result(Nil, String)
 
 @external(erlang, "waldo_ffi", "close")
 pub fn close(socket: Socket) -> Nil
+
+/// Makes `owner` the process that receives from the socket and whose end
+/// closes it.
+@external(erlang, "waldo_ffi", "give")
+pub fn give(socket: Socket, owner: Pid) -> Result(Nil, String)
 
 @external(erlang, "waldo_ffi", "upgrade_tls")
 pub fn upgrade_tls(
