@@ -172,6 +172,23 @@ pub fn zrle_walks_rows_of_tiles_test() {
   assert decode.zrle(data, 65, 65) == Ok(bit_array.concat(expected))
 }
 
+pub fn zrle_refuses_what_does_not_fit_test() {
+  let index = Error("ZRLE palette index outside the palette")
+  let three = <<1, 1, 1, 2, 2, 2, 3, 3, 3>>
+  // Packed two bits a pixel, the last index of three and one too many.
+  assert decode.zrle(<<3, three:bits, 0b10000000>>, 1, 1) == Ok(<<3, 3, 3, 0>>)
+  assert decode.zrle(<<3, three:bits, 0b11000000>>, 1, 1) == index
+  // In runs, alone and repeated.
+  assert decode.zrle(<<131, three:bits, 3>>, 1, 1) == index
+  assert decode.zrle(<<131, three:bits, 0x83, 0>>, 1, 1) == index
+
+  let run = Error("ZRLE run past the end of its tile")
+  assert decode.zrle(<<128, 1, 1, 1, 1>>, 2, 1)
+    == Ok(<<1, 1, 1, 0, 1, 1, 1, 0>>)
+  assert decode.zrle(<<128, 1, 1, 1, 2>>, 2, 1) == run
+  assert decode.zrle(<<131, three:bits, 0, 0x81, 1>>, 2, 1) == run
+}
+
 pub fn zrle_errors_test() {
   let truncated = Error("truncated ZRLE tile")
   assert decode.zrle(<<>>, 1, 1) == truncated
@@ -233,7 +250,7 @@ pub fn framebuffer_put_below_the_screen_changes_nothing_test() {
 }
 
 pub fn framebuffer_copy_test() {
-  let fb =
+  let assert Ok(fb) =
     framebuffer.new(3, 1)
     |> framebuffer.put(0, 0, 1, 1, blue)
     |> framebuffer.copy(0, 0, 2, 0, 1, 1)

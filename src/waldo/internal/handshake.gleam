@@ -1,7 +1,8 @@
 //// Connecting and logging in: TCP, version, security, ServerInit.
 ////
-//// Runs in the process that will own the socket, with one deadline for the
-//// whole exchange.
+//// Runs in the connection's process for its first login and in a process of
+//// its own for each later one, which then hands the socket over. One deadline
+//// covers the whole exchange.
 
 import gleam/bit_array
 import gleam/int

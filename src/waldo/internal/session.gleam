@@ -1,6 +1,8 @@
 //// One actor per connection. It owns the socket, the zlib streams, the
 //// framebuffer, the pointer and button state, the last clipboard text and
-//// the subscriber list, and it is the only process that touches them.
+//// the subscriber list, and it is the only process that touches them. A
+//// supervised connection logs in again through a process of its own, which
+//// hands the socket over, so that the actor answers calls meanwhile.
 
 import gleam/bit_array
 import gleam/erlang/process.{type Pid, type Subject}
@@ -40,6 +42,9 @@ pub type Message {
   Retry(updates: Int)
   /// Try to connect again after a supervised connection dropped.
   Reconnect
+  /// How the login that process `from` ran ended. The socket of a session is
+  /// this connection's by then.
+  LoggedIn(from: Pid, result: Result(handshake.Session, Error))
 }
 
 /// The framebuffer as R G B X bytes.
@@ -170,8 +175,15 @@ type State {
 
 type Actor {
   Live(State)
-  /// A supervised connection between a drop and the next login.
-  Waiting(shared: Shared, attempt: Int, last: Error)
+  /// A supervised connection between a drop and the end of the next login,
+  /// which `login` runs once it has begun.
+  Waiting(shared: Shared, attempt: Int, last: Error, login: Option(Login))
+}
+
+/// The process that logs a supervised connection in again. Until it hands the
+/// socket over, its end closes it.
+type Login {
+  Login(pid: Pid, monitor: process.Monitor)
 }
 
 /// Starts the actor; it connects and logs in before `start` returns.
@@ -208,7 +220,7 @@ fn initialise(
     |> Ok
   }
   let shared = Shared(self:, mode:, config:, clipboard: None, subscribers: [])
-  case login(shared), mode {
+  case handshake.run(config) |> result.try(open(shared, _)), mode {
     Ok(state), Owned(owner:, ..) -> {
       process.monitor(owner)
       ready(Live(state))
@@ -222,50 +234,45 @@ fn initialise(
   }
 }
 
-/// Connects, logs in and asks for the first full update.
-fn login(shared: Shared) -> Result(State, Error) {
-  case handshake.run(shared.config) {
-    Error(error) -> Error(error)
-    Ok(session) -> {
-      let state =
-        State(
-          shared:,
-          socket: session.socket,
-          buffer: <<>>,
-          phase: Idle,
-          framebuffer: framebuffer.new(session.width, session.height),
-          name: session.name,
-          zrle: native.inflate_open(),
-          zlib: native.inflate_open(),
-          buttons: 0,
-          x: 0,
-          y: 0,
-          screens: None,
-          ready: False,
-          request: Some(Request([], AnyUpdate)),
-          watch_pending: False,
-          last_paint: native.monotonic_ms(),
-          painted_area: 0,
-          watchers: [],
-          still_check: None,
-          painted: False,
-          updates: 0,
-          retry_at_once: False,
-          queued: [],
-          resizing: NotResizing,
-        )
-      let started =
-        native.send(state.socket, update_request(state, incremental: False))
-        |> result.try(fn(_) { native.activate(state.socket) })
-      case started {
-        Ok(Nil) -> Ok(state)
-        Error(reason) -> {
-          native.close(state.socket)
-          native.inflate_close(state.zrle)
-          native.inflate_close(state.zlib)
-          Error(error.Disconnected(reason))
-        }
-      }
+/// Takes over a session just logged in and asks for the first full update.
+fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
+  let state =
+    State(
+      shared:,
+      socket: session.socket,
+      buffer: <<>>,
+      phase: Idle,
+      framebuffer: framebuffer.new(session.width, session.height),
+      name: session.name,
+      zrle: native.inflate_open(),
+      zlib: native.inflate_open(),
+      buttons: 0,
+      x: 0,
+      y: 0,
+      screens: None,
+      ready: False,
+      request: Some(Request([], AnyUpdate)),
+      watch_pending: False,
+      last_paint: native.monotonic_ms(),
+      painted_area: 0,
+      watchers: [],
+      still_check: None,
+      painted: False,
+      updates: 0,
+      retry_at_once: False,
+      queued: [],
+      resizing: NotResizing,
+    )
+  let started =
+    native.send(state.socket, update_request(state, incremental: False))
+    |> result.try(fn(_) { native.activate(state.socket) })
+  case started {
+    Ok(Nil) -> Ok(state)
+    Error(reason) -> {
+      native.close(state.socket)
+      native.inflate_close(state.zrle)
+      native.inflate_close(state.zlib)
+      Error(error.Disconnected(reason))
     }
   }
 }
@@ -290,6 +297,12 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
           shutdown(state, error.Disconnected("the owning process exited"))
           actor.stop()
         }
+        _, Waiting(attempt:, login: Some(login), ..)
+          if login.monitor == monitor
+        ->
+          error.Disconnected("the login process exited")
+          |> wait(shared, attempt + 1, _)
+          |> actor.continue
         _, _ -> subscribed(actor, drop_subscriber(shared.subscribers, monitor))
       }
     ProcessDown(process.PortDown(..)), _ -> actor.continue(actor)
@@ -336,15 +349,25 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
       actor.stop()
     }
 
-    Reconnect, Waiting(attempt:, ..) ->
-      case login(shared) {
+    Reconnect, Waiting(..) ->
+      actor.continue(Waiting(..actor, login: Some(log_in(shared))))
+    LoggedIn(from:, result:), Waiting(attempt:, login: Some(login), ..)
+      if login.pid == from
+    -> {
+      process.demonitor_process(login.monitor)
+      case result.try(result, open(shared, _)) {
         Ok(state) -> {
           notify(state, event.Reconnected)
           keep(state)
         }
         Error(error) -> actor.continue(wait(shared, attempt + 1, error))
       }
-    Close(reply), Waiting(..) -> {
+    }
+    // Only the login under way answers, and once.
+    LoggedIn(..), _ -> actor.continue(actor)
+    Close(reply), Waiting(login:, ..) -> {
+      // A socket already handed over closes with this process.
+      option.map(login, fn(login) { process.kill(login.pid) })
       process.send(reply, Ok(Nil))
       actor.stop()
     }
@@ -377,7 +400,7 @@ fn subscribed(
   let shared = Shared(..shared(actor), subscribers:)
   actor.continue(case actor {
     Live(state) -> Live(State(..state, shared:))
-    Waiting(attempt:, last:, ..) -> Waiting(shared:, attempt:, last:)
+    Waiting(..) -> Waiting(..actor, shared:)
   })
 }
 
@@ -426,7 +449,25 @@ fn wait(shared: Shared, attempt: Int, last: Error) -> Actor {
     )
   let jitter = int.random(delay / 4 + 1)
   process.send_after(shared.self, delay + jitter, Reconnect)
-  Waiting(shared:, attempt:, last:)
+  Waiting(shared:, attempt:, last:, login: None)
+}
+
+/// Logs in from a process of its own. It is monitored, not linked: should it
+/// die, the login failed and the connection goes on.
+fn log_in(shared: Shared) -> Login {
+  let connection = process.self()
+  let pid =
+    process.spawn_unlinked(fn() {
+      let result = {
+        use session <- result.try(handshake.run(shared.config))
+        native.give(session.socket, connection)
+        |> result.replace(session)
+        |> result.map_error(error.Disconnected)
+      }
+      // The connection may have ended meanwhile, and its name with it.
+      native.try_send(shared.self, LoggedIn(process.self(), result))
+    })
+  Login(pid:, monitor: process.monitor(pid))
 }
 
 // --- Subscribers -----------------------------------------------------------
@@ -783,9 +824,13 @@ fn rectangle(
       })
     _ if encoding == wire.encoding_copy_rect ->
       parsed(decode.copy_rect(body), fn(source, rest) {
-        let framebuffer =
+        case
           framebuffer.copy(state.framebuffer, source.0, source.1, x, y, w, h)
-        Ok(#(State(..state, framebuffer:), rest, False))
+        {
+          Ok(framebuffer) -> Ok(#(State(..state, framebuffer:), rest, False))
+          Error(Nil) ->
+            Error(error.ProtocolViolation("CopyRect from outside the screen"))
+        }
       })
     _ if encoding == wire.encoding_rre ->
       parsed(decode.rre(body, w, h), fn(pixels, rest) {

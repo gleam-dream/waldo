@@ -78,7 +78,7 @@
         (from: "connection", to: "caller", relation: "dataflow", label: "events"),
       ),
       caption: [The #term("term-connection") is the only process that touches
-        the socket and the session state. The caller holds a
+        the session state, and the socket once logged in. The caller holds a
         #term("term-desktop") and may share it between processes; requests are
         served one at a time in arrival order.],
     )
@@ -87,7 +87,8 @@
         through a monitor, not a link: its owner's exit closes it, and its own
         end never kills the owner.],
       [A #term("term-supervised") connection keeps its process across drops
-        and reconnects with backoff. #adr(2) records why.],
+        and reconnects with backoff (#adr(2)). A process of its own runs each
+        new login, so that calls are answered meanwhile (#adr(5)).],
       [Protocol parsing, decoding and the #term("term-framebuffer") are pure
         functions over bytes; only the connection and login perform I/O.],
     )
@@ -242,7 +243,12 @@
         [One limit, the connect timeout, covers the whole login, TLS
           included, and running out of it is always a `Timeout`.],
         [A failed login closes the socket before returning.],
-        [Only this process reads or writes the socket and the zlib streams.],
+        [One process at a time reads or writes the socket: the login process of
+          a supervised connection until it hands the socket over, then the
+          connection, which alone uses the zlib streams.],
+        [While a supervised connection logs in again, a call answers
+          `Disconnected` at once and a close ends the login and its socket. A
+          login process that dies counts as a failed login.],
         [Captures that arrive while a request is in flight are served by the
           next request, never by the one already sent.],
         [A capture never waits on a request sent for a still-screen wait: it
@@ -295,6 +301,9 @@
       invariants: (
         [A parser consumes nothing until its whole item is present.],
         [A rectangle outside the framebuffer is clipped, never grown into.],
+        [A ZRLE run past its tile, a ZRLE index outside the palette and a copy
+          from outside the screen end the connection. An RRE or Hextile
+          subrectangle is cut at the edge of its rectangle or tile.],
       ),
       side-effects: (),
       verification: [Unit tests per message and encoding, including

@@ -15,6 +15,7 @@
     resume/2,
     activate/1,
     close/1,
+    give/2,
     upgrade_tls/4,
     classify/1,
     inflate_open/0,
@@ -118,6 +119,10 @@ close({tcp, S}) ->
 close({tls, S}) ->
     _ = ssl:close(S),
     nil.
+
+%% Makes Pid the owner of the socket, which then closes when Pid ends.
+give({tcp, S}, Pid) -> result(gen_tcp:controlling_process(S, Pid));
+give({tls, S}, Pid) -> result(ssl:controlling_process(S, Pid)).
 
 %% Tls is anonymous or {certificate, Verification}, a waldo/config
 %% TlsVerification.
