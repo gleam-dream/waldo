@@ -3,6 +3,7 @@
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/list
+import gleam/result
 import gleam/string
 import scripted.{
   type Step, Check, Outlive, Receive, ReceiveSlowly, Send, Sleep, StartTls, Tell,
@@ -17,6 +18,7 @@ import waldo/event
 import waldo/internal/handshake
 import waldo/internal/native
 import waldo/internal/protocol/wire
+import waldo/internal/session
 
 const accepted = <<0:32>>
 
@@ -388,6 +390,98 @@ pub fn a_server_that_writes_now_and_then_test() {
 pub fn a_server_that_writes_too_much_before_it_reads_test() {
   let #(_, _, moved) = a_server_that_writes_first(False, megabytes(100))
   assert moved == Error(error.Disconnected("the server stopped reading"))
+}
+
+// --- Endings while the client waits for the server --------------------------
+
+@external(erlang, "erlang", "element")
+fn element(index: Int, desktop: waldo.Desktop) -> Subject(session.Message)
+
+/// A connection whose move waits for a server that rings now and then, for 12
+/// seconds, and reads nothing.
+fn waiting_for_a_deaf_server(tls: Bool) -> #(waldo.Desktop, process.Pid) {
+  let ring = [Send(<<2>>), Sleep(300)]
+  let desktop =
+    connect_with_a_short_limit(tls, list.flatten(list.repeat(ring, 40)))
+  let text = string.repeat("x", 12_000_000)
+  let assert Ok(Nil) = waldo.set_clipboard(desktop, text)
+  let assert Ok(connection) = process.subject_owner(element(2, desktop))
+  let _ = scripted.in_background(fn() { waldo.move(desktop, 1, 1) })
+  #(desktop, connection)
+}
+
+fn ends_within(pid: process.Pid, time: Int) -> Bool {
+  let monitor = process.monitor(pid)
+  process.new_selector()
+  |> process.select_specific_monitor(monitor, fn(_) { True })
+  |> process.selector_receive(time)
+  |> result.unwrap(False)
+}
+
+fn closing_ends_the_wait(tls: Bool) -> Nil {
+  let #(desktop, connection) = waiting_for_a_deaf_server(tls)
+  // Longer than the limit, which the bells start again.
+  process.sleep(3 * second / 2)
+  assert process.is_alive(connection)
+  waldo.close(waldo.with_timeout(desktop, 0))
+  assert ends_within(connection, 4 * second)
+}
+
+pub fn closing_ends_the_wait_for_a_server_test() {
+  closing_ends_the_wait(False)
+}
+
+pub fn closing_ends_the_wait_for_a_tls_server_test() {
+  closing_ends_the_wait(True)
+}
+
+pub fn the_owners_end_ends_the_wait_for_a_server_test() {
+  let started = process.new_subject()
+  let owner =
+    process.spawn_unlinked(fn() {
+      process.send(started, waiting_for_a_deaf_server(False).1)
+      process.sleep_forever()
+    })
+  let assert Ok(connection) = process.receive(started, 5 * second)
+  process.kill(owner)
+  assert ends_within(connection, 4 * second)
+}
+
+/// A supervised connection would log in again after a drop.
+pub fn closing_a_supervised_connection_ends_the_wait_test() {
+  let name = process.new_name("waldo_deaf_server")
+  let ring = [Send(<<2>>), Sleep(300)]
+  let steps =
+    list.append(scripted.log_in(), list.flatten(list.repeat(ring, 40)))
+  let config = Config(..scripted.config([steps]), connect_timeout: second)
+  let assert Ok(started) = waldo.supervised(config, name).start()
+  process.unlink(started.pid)
+  let desktop = waldo.named(name, 5 * second)
+  let text = string.repeat("x", 12_000_000)
+  let assert Ok(Nil) = waldo.set_clipboard(desktop, text)
+  let _ = scripted.in_background(fn() { waldo.move(desktop, 1, 1) })
+  waldo.close(desktop)
+  assert ends_within(started.pid, 4 * second)
+}
+
+/// What was sent before a close still goes out, for longer than the limit, as
+/// long as the server reads.
+pub fn closing_lets_a_slow_server_read_what_was_sent_test() {
+  let read = process.new_subject()
+  let text = string.repeat("x", 12_000_000)
+  let desktop =
+    connect_with_a_short_limit(False, [
+      ReceiveSlowly(bit_array.append(
+        wire.client_cut_text(text),
+        wire.pointer_event(0, 1, 1),
+      )),
+      Tell(read),
+    ])
+  assert waldo.set_clipboard(desktop, text) == Ok(Nil)
+  let moved = scripted.in_background(fn() { waldo.move(desktop, 1, 1) })
+  waldo.close(desktop)
+  assert process.receive(moved, 0) == Ok(Ok(Nil))
+  assert process.receive(read, 5 * second) == Ok(Nil)
 }
 
 /// What was read ahead can still wait to be handled when more arrives.
