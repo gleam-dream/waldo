@@ -564,3 +564,19 @@ fn count_bells(events: process.Subject(event.Event), seen: Int) -> Int {
     _ -> seen
   }
 }
+
+pub fn a_call_reaches_only_the_process_found_test() {
+  let name = process.new_name("waldo_replaced")
+  let subject = process.named_subject(name)
+  let found = process.spawn_unlinked(fn() { process.sleep_forever() })
+  let assert Ok(Nil) = process.register(process.self(), name)
+
+  // This process holds the name now, but the call had found another one.
+  native.send_to(found, subject, Nil)
+  assert process.receive(subject, 50) == Error(Nil)
+
+  native.send_to(process.self(), subject, Nil)
+  assert process.receive(subject, 50) == Ok(Nil)
+  let assert Ok(Nil) = process.unregister(name)
+  process.kill(found)
+}
