@@ -3,7 +3,8 @@
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/list
-import scripted.{type Step, Check, Receive, Send, StartTls, Tell}
+import gleam/string
+import scripted.{type Step, Check, Receive, Send, Sleep, StartTls, Tell}
 import waldo
 import waldo/config.{
   type Config, Account, Config, NoCredentials, Password, Required,
@@ -242,4 +243,44 @@ pub fn a_declined_tls_subtype_test() {
     ])
   assert waldo.connect(config)
     == Error(error.AuthenticationFailed("server declined the TLS subtype"))
+}
+
+// --- A server that stops reading --------------------------------------------
+
+/// Logs in with `steps`, then writes more than the network buffers hold to a
+/// server that reads nothing more until the test is over.
+fn writes_to_a_deaf_server(steps: List(Step), encryption) -> Nil {
+  let config =
+    scripted.config([
+      list.flatten([scripted.version("008"), steps, [Sleep(12_000)]]),
+    ])
+  let assert Ok(desktop) =
+    waldo.connect(Config(..config, connect_timeout: 1000, encryption:))
+  let desktop = waldo.with_timeout(desktop, 5000)
+  let text = string.repeat("x", 12_000_000)
+  // The first write fills the buffers, and the next one waits for them.
+  let _ = waldo.set_clipboard(desktop, text)
+  let assert Error(error.Disconnected(_)) = waldo.set_clipboard(desktop, text)
+  Nil
+}
+
+pub fn a_server_that_stops_reading_is_disconnected_test() {
+  writes_to_a_deaf_server(
+    list.append(
+      [Send(<<1, 1>>), Receive(<<1>>), Send(accepted)],
+      scripted.enter(),
+    ),
+    config.new("").encryption,
+  )
+}
+
+pub fn a_tls_server_that_stops_reading_is_disconnected_test() {
+  writes_to_a_deaf_server(
+    list.flatten([
+      vencrypt(260),
+      [Send(<<1>>), StartTls(True), Send(accepted)],
+      scripted.enter(),
+    ]),
+    Required(Unverified),
+  )
 }

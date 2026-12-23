@@ -16,6 +16,8 @@ pub type Step {
   Await(BitArray)
   StartTls(with_certificate: Bool)
   Tell(Subject(Nil))
+  /// Reads nothing for this many milliseconds.
+  Sleep(Int)
   Drop
 }
 

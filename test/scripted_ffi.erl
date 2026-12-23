@@ -39,6 +39,9 @@ steps([{await, Bytes} | Steps] = All, Link, Seen) ->
         [_, Rest] -> steps(Steps, Link, Rest);
         [_] -> steps(All, Link, at_least(byte_size(Seen) + 1, Link, Seen))
     end;
+steps([{sleep, Time} | Steps], Link, Seen) ->
+    timer:sleep(Time),
+    steps(Steps, Link, Seen);
 steps([{tell, Subject} | Steps], Link, Seen) ->
     gleam@erlang@process:send(Subject, nil),
     steps(Steps, Link, Seen);
