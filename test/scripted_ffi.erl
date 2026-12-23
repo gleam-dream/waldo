@@ -39,14 +39,6 @@ steps([{await, Bytes} | Steps] = All, Link, Seen) ->
         [_, Rest] -> steps(Steps, Link, Rest);
         [_] -> steps(All, Link, at_least(byte_size(Seen) + 1, Link, Seen))
     end;
-steps([{sleep, Time} | Steps], Link, Seen) ->
-    timer:sleep(Time),
-    steps(Steps, Link, Seen);
-steps([{receive_slowly, Bytes} | Steps], {Transport, Socket} = Link, Seen) ->
-    Size = byte_size(Seen),
-    <<Seen:Size/binary, Rest/binary>> = Bytes,
-    receive_slowly(Rest, Transport, Socket),
-    steps(Steps, Link, <<>>);
 steps([{tell, Subject} | Steps], Link, Seen) ->
     gleam@erlang@process:send(Subject, nil),
     steps(Steps, Link, Seen);
@@ -72,15 +64,6 @@ at_least(Size, _, Seen) when byte_size(Seen) >= Size ->
 at_least(Size, {Transport, Socket} = Link, Seen) ->
     {ok, More} = Transport:recv(Socket, 0, 5000),
     at_least(Size, Link, <<Seen/binary, More/binary>>).
-
-receive_slowly(<<>>, _, _) ->
-    ok;
-receive_slowly(Bytes, Transport, Socket) ->
-    Size = min(200000, byte_size(Bytes)),
-    <<Next:Size/binary, Rest/binary>> = Bytes,
-    {ok, Next} = Transport:recv(Socket, Size, 5000),
-    timer:sleep(50),
-    receive_slowly(Rest, Transport, Socket).
 
 wait_for_close(Transport, Socket) ->
     case Transport:recv(Socket, 0, 10000) of
