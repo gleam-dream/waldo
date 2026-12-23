@@ -161,6 +161,14 @@ pub fn try_send(
   }
 }
 
+/// Whether a message to `subject`, which this process owns, waits in its
+/// mailbox and passes `check`. The mailbox stays as it is.
+@external(erlang, "waldo_ffi", "has_message")
+pub fn has_message(
+  subject: Subject(message),
+  check: fn(message) -> Bool,
+) -> Bool
+
 /// Sends `message` for `subject` to `pid`, which was found to own it, even if
 /// another process has taken its name since.
 pub fn send_to(pid: Pid, subject: Subject(message), message: message) -> Nil {

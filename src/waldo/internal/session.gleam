@@ -610,10 +610,10 @@ fn transmit(state: State, bytes: BitArray) -> Result(Nil, Error) {
   case native.unsent(socket) {
     0 -> Ok(Nil)
     unsent -> {
-      let limit = state.shared.config.connect_timeout
       let read = native.pause(socket)
       let read = #([read], bit_array.byte_size(read))
-      wait_for_server(socket, unsent, read, native.monotonic_ms(), limit)
+      let now = native.monotonic_ms()
+      wait_for_server(state, unsent, read, taken: now, moved: now)
     }
   }
   |> result.try(fn(_) { native.send(socket, bytes) })
@@ -621,21 +621,24 @@ fn transmit(state: State, bytes: BitArray) -> Result(Nil, Error) {
 }
 
 /// The most the connection reads ahead while it waits, in bytes. Whole raw
-/// screens of 5120 by 2880 pixels fit.
+/// screens of 5120 by 2880 pixels fit. Joining the parts at the end of the
+/// wait takes as much again for a moment.
 const most_read_ahead = 64_000_000
 
 /// Waits until the server has taken all that was sent before. Bytes that
 /// come from it show that it is alive as well as bytes that it takes, and it
 /// may have to write before it can read. So what comes is read, and handled
-/// after the wait. A server is gone once no byte has moved since `since`, for
-/// `limit` milliseconds.
+/// after the wait. A server is gone once no byte has `moved` for the connect
+/// timeout. Once the connection is to end, only bytes `taken` count: what was
+/// sent still goes out, and nothing else keeps the connection.
 fn wait_for_server(
-  socket: native.Socket,
+  state: State,
   unsent: Int,
   read: #(List(BitArray), Int),
-  since: Int,
-  limit: Int,
+  taken taken: Int,
+  moved moved: Int,
 ) -> Result(Nil, String) {
+  let socket = state.socket
   let #(chunks, size) = read
   let came = case size < most_read_ahead {
     True -> native.read(socket, 10)
@@ -650,19 +653,49 @@ fn wait_for_server(
     Error(native.Closed) -> Error("closed")
     Error(native.Failed(reason)) -> Error(reason)
   })
-  let read = #([data, ..chunks], size + bit_array.byte_size(data))
+  let read = case data {
+    <<>> -> read
+    _ -> #([data, ..chunks], size + bit_array.byte_size(data))
+  }
   let now = native.monotonic_ms()
-  case native.unsent(socket) {
+  let left = native.unsent(socket)
+  let taken = case left == unsent {
+    True -> taken
+    False -> now
+  }
+  let moved = case data {
+    <<>> -> int.max(moved, taken)
+    _ -> now
+  }
+  let since = case is_ending(state.shared) {
+    True -> taken
+    False -> moved
+  }
+  case left {
     0 -> native.resume(socket, bit_array.concat(list.reverse(read.0)))
-    left if left != unsent || data != <<>> ->
-      wait_for_server(socket, left, read, now, limit)
-    _ if now - since >= limit -> {
+    _ if now - since >= state.shared.config.connect_timeout -> {
       // Closing must not wait for it either. A TLS close sends an alert first.
       native.limit_sends(socket, 1)
       Error("the server stopped reading")
     }
-    _ -> wait_for_server(socket, unsent, #(chunks, size), since, limit)
+    _ -> wait_for_server(state, left, read, taken:, moved:)
   }
+}
+
+/// Whether the connection has been told to close or its owner has exited. The
+/// messages that say so stay in the mailbox, in their place.
+fn is_ending(shared: Shared) -> Bool {
+  let owner_exited = case shared.mode {
+    Owned(owner:, ..) -> !process.is_alive(owner)
+    Supervised(_) -> False
+  }
+  owner_exited
+  || native.has_message(shared.self, fn(message) {
+    case message {
+      Close(_) -> True
+      _ -> False
+    }
+  })
 }
 
 fn write(
