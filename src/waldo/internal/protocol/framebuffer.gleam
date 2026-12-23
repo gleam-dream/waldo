@@ -9,7 +9,6 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import waldo/internal/native
-import waldo/internal/protocol/range
 
 pub const bytes_per_pixel = 4
 
@@ -18,14 +17,7 @@ pub opaque type Framebuffer {
 }
 
 pub fn new(width: Int, height: Int) -> Framebuffer {
-  let width = int.max(width, 0)
-  let height = int.max(height, 0)
-  let blank = native.repeat(<<0, 0, 0, 0>>, width)
-  let rows =
-    range.fold(0, height, dict.new(), fn(rows, y) {
-      dict.insert(rows, y, blank)
-    })
-  Framebuffer(width:, height:, rows:)
+  filled(width, height, <<0, 0, 0, 0>>)
 }
 
 pub fn width(framebuffer: Framebuffer) -> Int {
@@ -47,13 +39,13 @@ pub fn put(
   pixels: BitArray,
 ) -> Framebuffer {
   let clipped_w = int.min(w, framebuffer.width - x)
-  case x < 0 || y < 0 || clipped_w <= 0 || h <= 0 {
+  let last = int.min(y + h, framebuffer.height)
+  case x < 0 || y < 0 || clipped_w <= 0 || last <= y {
     True -> framebuffer
     False -> {
       let stride = w * bytes_per_pixel
-      let last = int.min(y + h, framebuffer.height)
       let rows =
-        range.fold(y, last, framebuffer.rows, fn(rows, row) {
+        int.range(y, last, framebuffer.rows, fn(rows, row) {
           case
             dict.get(rows, row),
             bit_array.slice(
@@ -93,7 +85,7 @@ pub fn region(
   w: Int,
   h: Int,
 ) -> BitArray {
-  range.fold(y, y + h, [], fn(acc, row) {
+  int.range(y, y + h, [], fn(acc, row) {
     case dict.get(framebuffer.rows, row) {
       Ok(line) ->
         case bit_array.slice(line, x * bytes_per_pixel, w * bytes_per_pixel) {
@@ -109,14 +101,7 @@ pub fn region(
 
 /// All pixels, row-major.
 pub fn pixels(framebuffer: Framebuffer) -> BitArray {
-  range.fold(0, framebuffer.height, [], fn(acc, row) {
-    case dict.get(framebuffer.rows, row) {
-      Ok(line) -> [line, ..acc]
-      Error(Nil) -> acc
-    }
-  })
-  |> list.reverse
-  |> bit_array.concat
+  region(framebuffer, 0, 0, framebuffer.width, framebuffer.height)
 }
 
 /// Keeps the overlapping area and clears the rest.
@@ -146,12 +131,12 @@ fn splice(line: BitArray, x: Int, w: Int, segment: BitArray) -> BitArray {
 
 /// A `width` by `height` framebuffer of one colour.
 pub fn filled(width: Int, height: Int, pixel: BitArray) -> Framebuffer {
-  let line = native.repeat(pixel, int.max(width, 0))
+  let width = int.max(width, 0)
+  let height = int.max(height, 0)
+  let line = native.repeat(pixel, width)
   let rows =
-    range.fold(0, int.max(height, 0), dict.new(), fn(rows, y) {
-      dict.insert(rows, y, line)
-    })
-  Framebuffer(width: int.max(width, 0), height: int.max(height, 0), rows:)
+    int.range(0, height, dict.new(), fn(rows, y) { dict.insert(rows, y, line) })
+  Framebuffer(width:, height:, rows:)
 }
 
 /// Paints the `w` by `h` area at `x`, `y` with one colour.

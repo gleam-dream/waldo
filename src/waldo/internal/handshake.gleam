@@ -77,23 +77,19 @@ pub fn run(config: Config) -> Result(Session, Error) {
 }
 
 fn login(link: Link, config: Config) -> Result(Session, Error) {
-  use #(link, version) <- result.try(negotiate_version(link))
+  use version <- result.try(negotiate_version(link))
   use link <- result.try(security(link, version, config))
-  use _ <- result.try(send(link, <<bool_byte(config.shared)>>))
+  use _ <- result.try(send(link, <<wire.flag(config.shared)>>))
   use header <- result.try(receive(link, 24))
   case header {
     <<width:16, height:16, _format:bytes-size(16), name_length:32>> -> {
       use name <- result.try(receive(link, name_length))
-      let name = case bit_array.to_string(name) {
-        Ok(name) -> name
-        Error(Nil) -> native.latin1_to_string(name)
-      }
       use _ <- result.try(send(link, wire.set_pixel_format()))
       use _ <- result.try(send(
         link,
         wire.set_encodings(wire.preferred_encodings()),
       ))
-      Ok(Session(socket: link.socket, width:, height:, name:))
+      Ok(Session(socket: link.socket, width:, height:, name: wire.text(name)))
     }
     _ -> Error(ProtocolViolation("malformed ServerInit"))
   }
@@ -101,7 +97,7 @@ fn login(link: Link, config: Config) -> Result(Session, Error) {
 
 // --- Version ---------------------------------------------------------------
 
-fn negotiate_version(link: Link) -> Result(#(Link, Version), Error) {
+fn negotiate_version(link: Link) -> Result(Version, Error) {
   use banner <- result.try(receive(link, 12))
   case banner {
     <<"RFB ", major:bytes-size(3), ".", minor:bytes-size(3), "\n">> ->
@@ -118,7 +114,7 @@ fn negotiate_version(link: Link) -> Result(#(Link, Version), Error) {
             Rfb33 -> "RFB 003.003\n"
           }
           use _ <- result.try(send(link, bit_array.from_string(reply)))
-          Ok(#(link, version))
+          Ok(version)
         }
         _, _ ->
           Error(UnsupportedServer(
@@ -153,14 +149,9 @@ fn security(
       case bytes {
         <<0:32>> -> refused(link)
         <<chosen:32>> ->
-          case
-            list.contains(
-              choose_types([chosen], config.credentials, config.encryption),
-              chosen,
-            )
-          {
-            True -> authenticate(link, version, chosen, config)
-            False -> Error(NoAcceptableSecurity([chosen]))
+          case choose_types([chosen], config.credentials, config.encryption) {
+            [] -> Error(NoAcceptableSecurity([chosen]))
+            _ -> authenticate(link, version, chosen, config)
           }
         _ -> Error(ProtocolViolation("malformed security type"))
       }
@@ -300,10 +291,7 @@ fn reason(link: Link) -> Result(String, Error) {
   case length {
     <<length:32>> -> {
       use text <- result.try(receive(link, length))
-      Ok(case bit_array.to_string(text) {
-        Ok(text) -> text
-        Error(Nil) -> native.latin1_to_string(text)
-      })
+      Ok(wire.text(text))
     }
     _ -> Error(ProtocolViolation("malformed reason"))
   }
@@ -583,12 +571,5 @@ fn bytes_to_list(bytes: BitArray) -> List(Int) {
   case bytes {
     <<byte, rest:bits>> -> [byte, ..bytes_to_list(rest)]
     _ -> []
-  }
-}
-
-fn bool_byte(value: Bool) -> Int {
-  case value {
-    True -> 1
-    False -> 0
   }
 }

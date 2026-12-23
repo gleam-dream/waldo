@@ -7,7 +7,6 @@ import gleam/int
 import gleam/list
 import waldo/internal/native
 import waldo/internal/protocol/framebuffer
-import waldo/internal/protocol/range
 import waldo/internal/protocol/wire.{type Parse, Invalid, NeedMore, Parsed}
 
 const bpp = framebuffer.bytes_per_pixel
@@ -252,7 +251,7 @@ fn hextile_subrects(
 
 /// Joins tiles of one band, all `th` rows high, into row-major pixels.
 fn join_band(tiles: List(Tile), th: Int) -> BitArray {
-  range.fold(0, th, [], fn(acc, row) {
+  int.range(0, th, [], fn(acc, row) {
     list.fold(tiles, acc, fn(acc, tile) {
       case bit_array.slice(tile.pixels, row * tile.w * bpp, tile.w * bpp) {
         Ok(segment) -> [segment, ..acc]
@@ -374,7 +373,7 @@ fn packed(
   }
   let row_bytes = { tw * bits + 7 } / 8
   let lookup = index(colours)
-  range.fold(0, th, Ok(#([], data)), fn(state, _row) {
+  int.range(0, th, Ok(#([], data)), fn(state, _row) {
     case state {
       Error(reason) -> Error(reason)
       Ok(#(acc, data)) ->

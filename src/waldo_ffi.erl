@@ -1,6 +1,7 @@
 %% Native bindings for waldo: sockets, TLS upgrade, zlib, crypto primitives,
-%% a send to a registered name and a few binary helpers. Protocol logic lives in Gleam; this module only
-%% converts between Erlang terms and the shapes the Gleam code expects.
+%% a send to a registered name and a few binary helpers. Protocol logic lives
+%% in Gleam; this module only converts between Erlang terms and the shapes the
+%% Gleam code expects.
 -module(waldo_ffi).
 
 -export([
@@ -14,17 +15,13 @@
     inflate_open/0,
     inflate/2,
     inflate_close/1,
-    compress/1,
-    crc32/1,
     repeat/2,
     des_ecb_encrypt/2,
     aes_128_ecb_encrypt/2,
     md5/1,
     dh_generate/2,
     dh_compute/4,
-    random_bytes/1,
     rgbx_to_rgba/1,
-    rgbx_to_rgb/1,
     rgb_to_rgbx/1,
     latin1_to_string/1,
     monotonic_ms/0,
@@ -136,10 +133,6 @@ inflate_close(Z) ->
         _:_ -> nil
     end.
 
-compress(Data) -> zlib:compress(Data).
-
-crc32(Data) -> erlang:crc32(Data).
-
 repeat(Bin, Count) when Count > 0 -> binary:copy(Bin, Count);
 repeat(_, _) -> <<>>.
 
@@ -152,17 +145,12 @@ aes_128_ecb_encrypt(Key, Data) ->
 md5(Data) -> crypto:hash(md5, Data).
 
 dh_generate(Prime, Generator) ->
-    {Public, Private} = crypto:generate_key(dh, [Prime, Generator]),
-    {Public, Private}.
+    crypto:generate_key(dh, [Prime, Generator]).
 
 dh_compute(OtherPublic, Private, Prime, Generator) ->
     crypto:compute_key(dh, OtherPublic, Private, [Prime, Generator]).
 
-random_bytes(N) -> crypto:strong_rand_bytes(N).
-
 rgbx_to_rgba(Bin) -> <<<<R, G, B, 255>> || <<R, G, B, _>> <= Bin>>.
-
-rgbx_to_rgb(Bin) -> <<<<R, G, B>> || <<R, G, B, _>> <= Bin>>.
 
 rgb_to_rgbx(Bin) -> <<<<R, G, B, 0>> || <<R, G, B>> <= Bin>>.
 

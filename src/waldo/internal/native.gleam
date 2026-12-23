@@ -1,4 +1,4 @@
-//// Typed bindings to `waldo_ffi`. Nothing here decides protocol behaviour.
+//// Typed bindings to `waldo_ffi` and to Erlang itself. Nothing here decides protocol behaviour.
 
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{type Name, type Subject}
@@ -65,10 +65,10 @@ pub fn inflate(inflater: Inflater, data: BitArray) -> Result(BitArray, String)
 @external(erlang, "waldo_ffi", "inflate_close")
 pub fn inflate_close(inflater: Inflater) -> Nil
 
-@external(erlang, "waldo_ffi", "compress")
+@external(erlang, "zlib", "compress")
 pub fn compress(data: BitArray) -> BitArray
 
-@external(erlang, "waldo_ffi", "crc32")
+@external(erlang, "erlang", "crc32")
 pub fn crc32(data: BitArray) -> Int
 
 /// `data` repeated `count` times; empty when `count` is not positive.
@@ -98,14 +98,11 @@ pub fn dh_compute(
   generator: BitArray,
 ) -> BitArray
 
-@external(erlang, "waldo_ffi", "random_bytes")
+@external(erlang, "crypto", "strong_rand_bytes")
 pub fn random_bytes(count: Int) -> BitArray
 
 @external(erlang, "waldo_ffi", "rgbx_to_rgba")
 pub fn rgbx_to_rgba(pixels: BitArray) -> BitArray
-
-@external(erlang, "waldo_ffi", "rgbx_to_rgb")
-pub fn rgbx_to_rgb(pixels: BitArray) -> BitArray
 
 @external(erlang, "waldo_ffi", "rgb_to_rgbx")
 pub fn rgb_to_rgbx(pixels: BitArray) -> BitArray
