@@ -431,12 +431,17 @@ fn wait(shared: Shared, attempt: Int, last: Error) -> Actor {
 
 // --- Subscribers -----------------------------------------------------------
 
+/// A subject already subscribed is subscribed anew, since another process may
+/// hold its name by now.
 fn add_subscriber(
   subscribers: List(#(Subject(Event), process.Monitor)),
   subscriber: Subject(Event),
 ) -> List(#(Subject(Event), process.Monitor)) {
   case process.subject_owner(subscriber) {
-    Ok(pid) -> [#(subscriber, process.monitor(pid)), ..subscribers]
+    Ok(pid) -> [
+      #(subscriber, process.monitor(pid)),
+      ..remove_subscriber(subscribers, subscriber)
+    ]
     Error(Nil) -> subscribers
   }
 }
