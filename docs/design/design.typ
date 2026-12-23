@@ -117,9 +117,10 @@
   #section(title: "End-to-end walkthrough", lead: "Connect, look, act, look again.", body: [
     *Connect.* `connect` starts the connection process, which opens TCP,
     agrees the protocol version, chooses a #term("term-security-type"),
-    upgrades to TLS for VeNCrypt, logs in and reads the desktop size and name,
-    all within the connect timeout. It sets a 32-bit true-colour pixel format,
-    lists its encodings (ZRLE first) and asks for the whole screen.
+    upgrades to TLS for VeNCrypt, logs in and reads the desktop size and name.
+    The connect timeout covers all of it but the sends. It sets a 32-bit
+    true-colour pixel format, lists its encodings (ZRLE first) and asks for the
+    whole screen.
 
     *Look.* `screenshot` asks for the whole screen and waits for an update
     with pixels. Some servers answer a full request with a
