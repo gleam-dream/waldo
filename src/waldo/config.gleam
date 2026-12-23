@@ -48,8 +48,8 @@ pub type Config {
     /// server may disconnect them.
     shared: Bool,
     /// Milliseconds for connecting, TLS and logging in together. Running out
-    /// of them is a `Timeout`. A server that then takes no bytes for as long
-    /// is disconnected.
+    /// of them is a `Timeout`. Later, a server that takes no bytes at all for
+    /// as long, while some wait to be sent, is disconnected.
     connect_timeout: Int,
     /// Milliseconds each operation waits for its reply.
     timeout: Int,

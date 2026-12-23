@@ -537,8 +537,39 @@ fn await_still(
 
 // --- Writing ---------------------------------------------------------------
 
+/// Sends `bytes` once the server has taken what was sent before, so that the
+/// send itself never blocks.
 fn transmit(state: State, bytes: BitArray) -> Result(Nil, Error) {
-  native.send(state.socket, bytes) |> result.map_error(error.Disconnected)
+  let limit = state.shared.config.connect_timeout
+  let unsent = native.unsent(state.socket)
+  wait_for_server(state.socket, unsent, native.monotonic_ms(), limit)
+  |> result.try(fn(_) { native.send(state.socket, bytes) })
+  |> result.map_error(error.Disconnected)
+}
+
+/// A server that keeps taking bytes is slow, however long it needs. One that
+/// has taken none since `since`, for `limit` milliseconds, is gone.
+fn wait_for_server(
+  socket: native.Socket,
+  unsent: Int,
+  since: Int,
+  limit: Int,
+) -> Result(Nil, String) {
+  let now = native.monotonic_ms()
+  case unsent {
+    0 -> Ok(Nil)
+    _ if now - since >= limit -> {
+      native.discard(socket)
+      Error("the server stopped reading")
+    }
+    _ -> {
+      process.sleep(10)
+      case native.unsent(socket) {
+        left if left == unsent -> wait_for_server(socket, left, since, limit)
+        left -> wait_for_server(socket, left, now, limit)
+      }
+    }
+  }
 }
 
 fn write(

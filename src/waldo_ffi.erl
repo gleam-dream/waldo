@@ -7,6 +7,8 @@
 -export([
     connect/3,
     send/2,
+    unsent/1,
+    discard/1,
     recv/3,
     activate/1,
     close/1,
@@ -38,9 +40,6 @@ connect(Host, Port, Timeout) ->
         {active, false},
         {nodelay, true},
         {keepalive, true},
-        %% A peer that stops reading would block its connection for good.
-        {send_timeout, Timeout},
-        {send_timeout_close, true},
         {recbuf, 1048576},
         {buffer, 1048576}
     ],
@@ -51,6 +50,24 @@ connect(Host, Port, Timeout) ->
 
 send({tcp, S}, Data) -> result(gen_tcp:send(S, Data));
 send({tls, S}, Data) -> result(ssl:send(S, Data)).
+
+%% Bytes accepted by send that the network has not taken yet. A send blocks
+%% while there are many. A closed socket holds none; sending says why.
+unsent({tcp, S}) -> unsent_bytes(inet:getstat(S, [send_pend]));
+unsent({tls, S}) -> unsent_bytes(ssl:getstat(S, [send_pend])).
+
+unsent_bytes({ok, [{send_pend, Bytes}]}) -> Bytes;
+unsent_bytes({error, _}) -> 0.
+
+%% Makes the next close give up what is unsent instead of waiting seconds for
+%% it. A TLS close sends an alert first, which needs the limit.
+discard(Socket) ->
+    Options = [{linger, {true, 0}}, {send_timeout, 1}, {send_timeout_close, true}],
+    _ = case Socket of
+        {tcp, S} -> inet:setopts(S, Options);
+        {tls, S} -> ssl:setopts(S, Options)
+    end,
+    nil.
 
 recv(_Socket, 0, _Timeout) ->
     {ok, <<>>};
