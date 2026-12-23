@@ -296,7 +296,7 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
     }
     Unsubscribe(subscriber), _ ->
       subscribed(actor, remove_subscriber(shared.subscribers, subscriber))
-    ProcessDown(process.ProcessDown(monitor:, pid:, ..)), _ ->
+    ProcessDown(process.ProcessDown(monitor:, pid:, reason:)), _ ->
       case shared.mode, actor {
         Owned(owner:, ..), Live(state) if owner == pid -> {
           shutdown(state, error.Disconnected("the owning process exited"))
@@ -305,7 +305,7 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
         _, Waiting(attempt:, login: Some(login), ..)
           if login.monitor == monitor
         ->
-          case result.try(login.result, open(shared, _)) {
+          case result.try(outcome(login, reason), open(shared, _)) {
             Ok(state) -> {
               notify(state, event.Reconnected)
               keep(state)
@@ -465,12 +465,34 @@ fn log_in(shared: Shared) -> Login {
       // Told first, so that the connection never owns a socket it does not
       // know. It may have ended meanwhile, and its name with it.
       let _ = native.try_send(shared.self, LoggedIn(process.self(), result))
-      // A closed socket cannot be handed over; the connection finds out when
-      // it sends.
-      result.map(result, fn(session) { native.give(session.socket, connection) })
+      // A socket that cannot be handed over is closed, and the connection
+      // finds that out when it sends.
+      case result {
+        Ok(session) ->
+          native.give(session.socket, connection)
+          |> result.map_error(fn(_) { native.close(session.socket) })
+        Error(_) -> Ok(Nil)
+      }
     })
-  let result = Error(error.Disconnected("the login process exited"))
-  Login(pid:, monitor: process.monitor(pid), result:)
+  Login(pid:, monitor: process.monitor(pid), result: login_process_exited)
+}
+
+const login_process_exited =
+  Error(error.Disconnected("the login process exited"))
+
+/// How the login ended, once its process has. Only a normal end shows that a
+/// session's socket was handed over.
+fn outcome(
+  login: Login,
+  reason: process.ExitReason,
+) -> Result(handshake.Session, Error) {
+  case login.result, reason {
+    Ok(session), process.Killed | Ok(session), process.Abnormal(_) -> {
+      native.close(session.socket)
+      login_process_exited
+    }
+    result, _ -> result
+  }
 }
 
 // --- Subscribers -----------------------------------------------------------
