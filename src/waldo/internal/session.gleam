@@ -180,10 +180,15 @@ type Actor {
   Waiting(shared: Shared, attempt: Int, last: Error, login: Option(Login))
 }
 
-/// The process that logs a supervised connection in again. Until it hands the
-/// socket over, its end closes it.
+/// The process that logs a supervised connection in again. It tells the
+/// `result`, hands the socket over and ends; the login is over when it has
+/// ended. A socket not handed over closes with it.
 type Login {
-  Login(pid: Pid, monitor: process.Monitor)
+  Login(
+    pid: Pid,
+    monitor: process.Monitor,
+    result: Result(handshake.Session, Error),
+  )
 }
 
 /// Starts the actor; it connects and logs in before `start` returns.
@@ -300,9 +305,13 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
         _, Waiting(attempt:, login: Some(login), ..)
           if login.monitor == monitor
         ->
-          error.Disconnected("the login process exited")
-          |> wait(shared, attempt + 1, _)
-          |> actor.continue
+          case result.try(login.result, open(shared, _)) {
+            Ok(state) -> {
+              notify(state, event.Reconnected)
+              keep(state)
+            }
+            Error(error) -> actor.continue(wait(shared, attempt + 1, error))
+          }
         _, _ -> subscribed(actor, drop_subscriber(shared.subscribers, monitor))
       }
     ProcessDown(process.PortDown(..)), _ -> actor.continue(actor)
@@ -351,19 +360,13 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
 
     Reconnect, Waiting(..) ->
       actor.continue(Waiting(..actor, login: Some(log_in(shared))))
-    LoggedIn(from:, result:), Waiting(attempt:, login: Some(login), ..)
+    LoggedIn(from:, result:), Waiting(login: Some(login), ..)
       if login.pid == from
     -> {
-      process.demonitor_process(login.monitor)
-      case result.try(result, open(shared, _)) {
-        Ok(state) -> {
-          notify(state, event.Reconnected)
-          keep(state)
-        }
-        Error(error) -> actor.continue(wait(shared, attempt + 1, error))
-      }
+      let login = Some(Login(..login, result:))
+      actor.continue(Waiting(..actor, login:))
     }
-    // Only the login under way answers, and once.
+    // Only the login under way counts.
     LoggedIn(..), _ -> actor.continue(actor)
     Close(reply), Waiting(login:, ..) -> {
       // A socket already handed over closes with this process.
@@ -458,16 +461,16 @@ fn log_in(shared: Shared) -> Login {
   let connection = process.self()
   let pid =
     process.spawn_unlinked(fn() {
-      let result = {
-        use session <- result.try(handshake.run(shared.config))
-        native.give(session.socket, connection)
-        |> result.replace(session)
-        |> result.map_error(error.Disconnected)
-      }
-      // The connection may have ended meanwhile, and its name with it.
-      native.try_send(shared.self, LoggedIn(process.self(), result))
+      let result = handshake.run(shared.config)
+      // Told first, so that the connection never owns a socket it does not
+      // know. It may have ended meanwhile, and its name with it.
+      let _ = native.try_send(shared.self, LoggedIn(process.self(), result))
+      // A closed socket cannot be handed over; the connection finds out when
+      // it sends.
+      result.map(result, fn(session) { native.give(session.socket, connection) })
     })
-  Login(pid:, monitor: process.monitor(pid))
+  let result = Error(error.Disconnected("the login process exited"))
+  Login(pid:, monitor: process.monitor(pid), result:)
 }
 
 // --- Subscribers -----------------------------------------------------------
