@@ -152,10 +152,16 @@ pub fn info(desktop: Desktop) -> Result(Info, Error) {
   |> result.map(fn(info) { Info(info.width, info.height, info.name) })
 }
 
-/// A full picture of the screen as it is after every input sent before this
-/// call. Each screenshot asks the server for the whole screen.
+/// A full picture of the screen. Each call asks the server for the whole
+/// screen, after every input sent before it, and waits until all of it was
+/// painted after the server read that request. Servers that can resize the
+/// desktop say when they did. With others, and in two rare cases, the picture
+/// can miss the latest input; ADR 6 in the repository lists them.
+///
+/// A server that stops in the middle of its answer is asked again after five
+/// seconds, so a shorter timeout ends in `Timeout`.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
-  call(desktop, session.TakeCapture)
+  call(desktop, session.TakeCapture(desktop.timeout, _))
   |> result.map(fn(capture) {
     Image(capture.width, capture.height, native.rgbx_to_rgba(capture.pixels))
   })
@@ -359,9 +365,12 @@ pub fn clipboard(desktop: Desktop) -> Result(Option(String), Error) {
 // --- Desktop size ----------------------------------------------------------
 
 /// Asks the server to change the desktop size. Servers without the
-/// ExtendedDesktopSize extension answer `NotSupported`.
+/// ExtendedDesktopSize extension answer `NotSupported`. A resize under way is
+/// answered first: until then, or for five seconds after its caller's timeout,
+/// another one gets `ResizeRefused`. A resize also waits for a screenshot under
+/// way.
 pub fn resize(desktop: Desktop, width: Int, height: Int) -> Result(Nil, Error) {
-  call(desktop, session.Resize(width, height, _))
+  call(desktop, session.Resize(width, height, desktop.timeout, _))
 }
 
 // --- Events ----------------------------------------------------------------

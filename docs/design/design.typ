@@ -43,8 +43,10 @@
     ]
     #invariant(title: "A screenshot shows the screen after the caller's earlier input", enforcement: "mechanism")[
       Input and requests travel in order on one socket. A #term("term-screenshot")
-      is answered only by an update the server sent for a full request made
-      after the call began.
+      is answered once every area was painted after the server read its own
+      full request, which the server shows with a #term("term-marker"). A
+      server without that extension gives no such sign, and there and in two
+      rare cases the picture can miss the latest input. #adr(6) lists them.
     ]
     #principle(title: "Choose the safest login the credentials allow")[
       The client picks among the server's offers by credentials and the
@@ -121,11 +123,11 @@
     all within the connect timeout. It sets a 32-bit true-colour pixel format,
     lists its encodings (ZRLE first) and asks for the whole screen.
 
-    *Look.* `screenshot` asks for the whole screen and waits for an update
-    with pixels. Some servers answer a full request with a
-    #term("term-pixel-less-update") first; the connection then asks again
-    with an incremental request, at once for servers known to need it
-    (#adr(3)). The reply is plain 8-bit RGBA, which `image.to_png` encodes
+    *Look.* `screenshot` asks for the whole screen (#adr(3)) and waits until all
+    of it was painted after the server's #term("term-marker") (#adr(6)). Some servers
+    answer a full request with a #term("term-pixel-less-update") only and send
+    the pixels for the next one, so the connection keeps an incremental
+    request out until the picture is complete. The reply is plain 8-bit RGBA, which `image.to_png` encodes
     and any image library takes as raw input: shrinking a screenshot to the
     size a model expects is that library's job, not waldo's. A caller maps a
     point on the shrunk copy back by the ratio of the two sizes.
@@ -167,13 +169,15 @@
           seq-msg("server", "connection", "part of the screen", dashed: true),
           seq-note("connection", [Serves no screenshot.]),
         )),
+        seq-msg("server", "connection", "size announcement", dashed: true),
+        seq-note("connection", [The server has read the full request.]),
         seq-msg("server", "connection", "whole screen", dashed: true),
         seq-msg("connection", "caller", "screenshot", dashed: true),
       ),
       caption: [The request left over from the wait may be answered with
-        pixels older than the click, so only an update that paints the whole
-        screen serves the screenshot. The pending ledger records the case
-        this rule cannot tell apart.],
+        pixels older than the click, so only pixels that follow the size
+        announcement serve the screenshot. #adr(6) lists what this rule
+        cannot tell apart.],
     )
 
     *Drop.* When the server or network ends the session, waiting callers get
@@ -252,11 +256,18 @@
         [Captures that arrive while a request is in flight are served by the
           next request, never by the one already sent.],
         [A capture never waits on a request sent for a still-screen wait: it
-          sends its own full request at once, and while that wait's request
-          is outstanding only an update that paints the whole screen and
-          began after the capture asked serves it.],
+          sends its own full request as soon as no update is under way. It
+          waits at most 5 s for the answer to a resize.],
+        [Pixels count for a full request only after its #term("term-marker"),
+          or, from a server without one, from the next update on. A request
+          that makes no progress for 5 s is given up and asked again.],
+        [One function decides after every event what to ask for, what to give
+          up and when to look again. Nothing else sends a request.],
+        [A resize whose caller has gone stays owed for up to 5 s; a new one is
+          refused meanwhile, so that a late answer reaches nobody else.],
         [A wait for a still screen answers by its limit, whether or not the
-          server sends anything.],
+          server sends anything, and never `Still` while a full request is
+          unanswered.],
         [A send waits until the server has taken the earlier bytes, and reads
           what comes meanwhile, up to 64 MB, to be handled after the wait.
           When no byte is seen to move either way for as long as the connect
@@ -271,8 +282,8 @@
           retries with backoff capped at 30 s.],
       ),
       side-effects: (
-        [Opens, writes and upgrades the socket; timers for retries and
-          reconnects.],
+        [Opens, writes and upgrades the socket; one timer for what is due next
+          and one for reconnects.],
       ),
       verification: [Unit tests for the choice of security and the exit of a
         named subscriber. Scripted servers for each login, the connect
@@ -321,13 +332,6 @@
     pending-entry(title: "Unicode clipboard", kind: "ruling", since: "2026-12-19")[
       RFB cut text is Latin-1. The Extended Clipboard extension carries UTF-8;
       undecided whether agents need it enough to add.
-    ],
-    pending-entry(title: "Ordering a screenshot after a still-screen wait", kind: "ruling", since: "2026-12-20")[
-      While a wait's request is outstanding, a whole-screen answer to it
-      that was already on its way can serve a screenshot and miss input from
-      the last few milliseconds (#adr(4)). The Fence extension would order
-      the answers on servers that support it, such as TigerVNC; undecided
-      whether the case matters enough to add it.
     ],
     pending-entry(title: "Incremental screenshots", kind: "ruling", since: "2026-12-19")[
       Every screenshot asks for the whole screen, about 45 ms at 1920 by 1080
