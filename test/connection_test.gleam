@@ -366,7 +366,7 @@ pub fn a_copy_from_outside_the_screen_ends_the_connection_test() {
       scripted.config([
         list.append(first_screen(), [
           Await(scripted.full_request),
-          Send(scripted.update([copy])),
+          Send(scripted.update([scripted.square(4, old), copy])),
         ]),
       ])
     let assert Ok(desktop) = waldo.connect(config)
