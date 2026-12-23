@@ -248,8 +248,10 @@
         [A capture never waits on a request sent for a still-screen wait: it
           sends its own full request at once.],
         [A full request is answered once as many pixels as the screen has were
-          painted by updates that began after it (#adr(6)). If the screen
-          changes size first, the connection asks again for the new size.],
+          painted by updates that began after it (#adr(6)). The next
+          full request is sent only then. If the screen changes size first,
+          the part of the area still on the screen is awaited anew, and a
+          screen that grew is asked for again after that.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
         [On a drop every waiting caller is answered before the session state
