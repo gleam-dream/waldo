@@ -318,6 +318,23 @@ pub fn keys_release_in_reverse_order_test() {
   sends([wire.key_event(False, control)], waldo.key_up(_, key.Control))
 }
 
+/// A character that no key types is refused before anything is sent.
+pub fn text_that_cannot_be_typed_sends_nothing_test() {
+  let next = process.new_subject()
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Receive(wire.pointer_event(0, 1, 1)),
+        Tell(next),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let assert Error(_) = waldo.type_text(desktop, "a\u{1}b")
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(next, 5000) == Ok(Nil)
+  waldo.close(desktop)
+}
+
 pub fn a_line_end_is_one_enter_test() {
   let typed = fn(keysyms) {
     list.flat_map(keysyms, fn(keysym) {
