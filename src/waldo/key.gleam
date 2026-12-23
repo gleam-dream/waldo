@@ -83,52 +83,6 @@ pub const f11 = Key(0xffc8)
 
 pub const f12 = Key(0xffc9)
 
-pub const f13 = Key(0xffca)
-
-pub const f14 = Key(0xffcb)
-
-pub const f15 = Key(0xffcc)
-
-pub const f16 = Key(0xffcd)
-
-pub const f17 = Key(0xffce)
-
-pub const f18 = Key(0xffcf)
-
-pub const f19 = Key(0xffd0)
-
-pub const f20 = Key(0xffd1)
-
-pub const f21 = Key(0xffd2)
-
-pub const f22 = Key(0xffd3)
-
-pub const f23 = Key(0xffd4)
-
-pub const f24 = Key(0xffd5)
-
-pub const f25 = Key(0xffd6)
-
-pub const f26 = Key(0xffd7)
-
-pub const f27 = Key(0xffd8)
-
-pub const f28 = Key(0xffd9)
-
-pub const f29 = Key(0xffda)
-
-pub const f30 = Key(0xffdb)
-
-pub const f31 = Key(0xffdc)
-
-pub const f32 = Key(0xffdd)
-
-pub const f33 = Key(0xffde)
-
-pub const f34 = Key(0xffdf)
-
-pub const f35 = Key(0xffe0)
-
 /// The key of one character as typed, such as `"a"`, `"A"`, `"é"` or `"€"`.
 /// Servers apply Shift themselves for upper-case letters and symbols.
 ///
@@ -162,10 +116,12 @@ const unicode = 0x01000000
 /// The key of any other X11 keysym, such as `0x1008ff13`, which raises the
 /// volume.
 ///
-/// An error for a number that is no keysym: the code of a control character, a
-/// number above `0x1fffffff`, and in the Unicode block, `0x01000000` to
-/// `0x01ffffff`, all that is no character from U+0100 on. X11 has older numbers
-/// for some of those characters: `from_keysym(0x20ac)` and `character("€")` are
+/// An error for a number outside the ranges that X11 has for keysyms: the code
+/// of a control character, a number above `0x1fffffff`, and in the Unicode
+/// block, `0x01000000` to `0x01ffffff`, all that is no character from U+0100
+/// on. Whether X11 names a key at a number inside them is not checked.
+///
+/// X11 has older numbers for some of those characters: `from_keysym(0x20ac)` and `character("€")` are
 /// different keys, because the server receives different numbers.
 pub fn from_keysym(value: Int) -> Result(Key, Nil) {
   let is_keysym = case value {
@@ -189,8 +145,8 @@ pub fn keysym(key: Key) -> Int {
 }
 
 /// The keys that type `text`, one per code point, with a line end (`"\n"`,
-/// `"\r\n"` or `"\r"`) as one Enter. The error is the first character without a
-/// key.
+/// `"\r\n"` or `"\r"`) as one Enter. The error is the first control
+/// character without a key.
 @internal
 pub fn text(text: String) -> Result(List(Key), String) {
   string.replace(text, "\r\n", "\n")
@@ -201,25 +157,41 @@ pub fn text(text: String) -> Result(List(Key), String) {
   })
 }
 
+/// Why a chord could not be parsed.
+pub type ChordError {
+  /// The chord is empty, or a `+` in it has no key on one side.
+  EmptyChord
+  /// No key has this name.
+  UnknownKey(name: String)
+}
+
 /// Parses a chord such as `"ctrl+shift+t"`, `"cmd+c"`, `"alt+F4"` or
-/// `"Enter"` into its keys, modifiers first. Names are case-insensitive;
-/// `"plus"` names the `+` key, and any single character names itself.
-pub fn parse(chord: String) -> Result(List(Key), String) {
-  case string.trim(chord) {
-    "" -> Error("empty key chord")
-    trimmed ->
-      case trimmed {
-        "+" -> ["plus"]
-        _ -> string.split(trimmed, "+")
-      }
-      |> list.try_map(fn(part) {
-        named(part) |> result.replace_error("unknown key " <> part)
-      })
+/// `"Enter"` into its keys, in the order written. `waldo.press` presses them
+/// in that order, so write modifiers first.
+///
+/// Names are case-insensitive, and the function keys go up to `"F35"`. Any
+/// single character names itself; `+` can also be written `"plus"`, and
+/// `"ctrl++"` is Control with `+`.
+///
+/// A letter keeps its case: `"Cmd+C"` holds an upper-case C, which a server can
+/// take as pressed with Shift.
+pub fn parse(chord: String) -> Result(List(Key), ChordError) {
+  let parts = string.split(chord, "+") |> list.map(string.trim)
+  case list.reverse(parts) {
+    // The last `+` is a key, not a separator.
+    ["", "", ..before] -> list.reverse(["plus", ..before])
+    _ -> parts
   }
+  |> list.try_map(fn(part) {
+    case part {
+      "" -> Error(EmptyChord)
+      _ -> named(part) |> result.replace_error(UnknownKey(part))
+    }
+  })
 }
 
 fn named(name: String) -> Result(Key, Nil) {
-  case string.lowercase(string.trim(name)) {
+  case string.lowercase(name) {
     "ctrl" | "control" -> Ok(control)
     "shift" -> Ok(shift)
     "alt" | "option" | "opt" -> Ok(alt)
@@ -248,8 +220,8 @@ fn named(name: String) -> Result(Key, Nil) {
       case int.parse(number) {
         Ok(number) if number >= 1 && number <= 35 ->
           Ok(Key(f1.keysym + number - 1))
-        _ -> character(string.trim(name))
+        _ -> character(name)
       }
-    _ -> character(string.trim(name))
+    _ -> character(name)
   }
 }

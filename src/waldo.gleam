@@ -302,8 +302,9 @@ fn button_mask(button: Button) -> Int {
 /// Types `text` one character at a time. A line end (`"\n"`, `"\r\n"` or
 /// `"\r"`) presses Enter once and a tab presses Tab.
 ///
-/// Control characters without a key, such as U+0001, return `CannotType`, and
-/// then nothing of the text is sent.
+/// A control character without a key, such as U+0001, returns `CannotType`, and
+/// then nothing of the text is sent. Any other character is sent. A server may
+/// ignore one that it has no key for, such as an emoji, and waldo cannot know.
 pub fn type_text(desktop: Desktop, text: String) -> Result(Nil, Error) {
   use keys <- result.try(key.text(text) |> result.map_error(error.CannotType))
   list.flat_map(keys, fn(key) {

@@ -19,8 +19,8 @@ Invariants:
 
 - Every operation returns within the handle's timeout; `wait_until_still` within its own limit plus that timeout.
 - An unparseable chord returns `InvalidChord` and sends nothing.
-- A text with a character that no key types returns `CannotType` and sends nothing.
-- Two keys are equal exactly when the server receives the same number, and a number that is no keysym cannot become a key.
+- A text with a control character that has no key returns `CannotType` and sends nothing. Any other character is sent; a server may ignore one it has no key for, which waldo cannot know.
+- Two keys are equal exactly when the server receives the same number, and a number outside the keysym ranges cannot become a key.
 - A screen that keeps changing past the limit is an answer (`KeptChanging`), not an error.
 - The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib, crypto and a send to a registered name, and decides no protocol behaviour.
 - A name released just before a send never crashes the sender: a call answers `Disconnected`, and an event is dropped.
