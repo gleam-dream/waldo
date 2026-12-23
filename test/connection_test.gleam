@@ -70,8 +70,10 @@ pub fn an_update_begun_before_a_screenshot_never_answers_it_test() {
         Tell(subscribed),
         // The name's event says that the client is inside the update.
         Send(<<0, 0, 2:16, name:bits>>),
-        Await(scripted.full_request),
+        // The screenshot is asked for meanwhile.
+        scripted.Sleep(200),
         Send(scripted.square(4, old)),
+        Await(scripted.full_request),
         Send(scripted.update([scripted.square(4, new)])),
       ]),
     ])
@@ -96,14 +98,10 @@ pub fn an_update_without_pixels_is_asked_for_again_test() {
         Send(scripted.update([size])),
         Receive(scripted.incremental_request),
         Send(scripted.update([scripted.square(4, new)])),
-        // Known by now, so asked for at once, even though the pixels follow;
-        // a retry that waited would find them there and not be sent.
         Await(scripted.full_request),
-        Send(bit_array.append(
-          scripted.update([size]),
-          scripted.update([scripted.square(4, old)]),
-        )),
+        Send(scripted.update([size])),
         Receive(scripted.incremental_request),
+        Send(scripted.update([scripted.square(4, old)])),
         Tell(asked),
       ]),
     ])
@@ -138,7 +136,7 @@ pub fn a_resize_before_the_first_screen_waits_for_it_test() {
         Await(wire.pointer_event(0, 1, 1)),
         Send(resizable_screen()),
         Receive(resize_request(8, 2)),
-        Receive(scripted.full_request),
+        Receive(scripted.incremental_request),
         Tell(sent),
         Send(scripted.update([scripted.desktop_size(1, 0, 8, 2)])),
       ]),
@@ -146,14 +144,13 @@ pub fn a_resize_before_the_first_screen_waits_for_it_test() {
   let assert Ok(desktop) = waldo.connect(config)
   let events = process.new_subject()
   let assert Ok(Nil) = waldo.subscribe(desktop, events)
-  // Gives up on the answer, but the request has been handed over.
-  assert waldo.resize(waldo.with_timeout(desktop, 0), 8, 2)
-    == Error(error.Timeout)
+  let resized = scripted.in_background(fn() { waldo.resize(desktop, 8, 2) })
   assert waldo.resize(desktop, 9, 9)
     == Error(error.ResizeRefused("a resize is in progress"))
   let assert Ok(Nil) = waldo.move(desktop, 1, 1)
   let assert Ok(Nil) = process.receive(sent, 5000)
   assert process.receive(events, 5000) == Ok(event.Resized(8, 2))
+  assert process.receive(resized, 5000) == Ok(Ok(Nil))
   assert waldo.info(desktop) == Ok(waldo.Info(8, 2, "test"))
   waldo.close(desktop)
 }
@@ -166,14 +163,13 @@ pub fn a_resize_before_the_first_screen_serves_queued_screenshots_test() {
         Await(wire.pointer_event(0, 1, 1)),
         Send(resizable_screen()),
         Receive(resize_request(4, 4)),
+        Receive(scripted.incremental_request),
+        Send(scripted.update([scripted.desktop_size(1, 0, 4, 4)])),
         Receive(scripted.full_request),
-        Send(
-          scripted.update([
-            scripted.desktop_size(1, 0, 4, 4),
-            scripted.square(4, new),
-          ]),
-        ),
-        // No request of the screenshot's own came in between.
+        Send(scripted.update([scripted.desktop_size(0, 0, 4, 4)])),
+        Receive(scripted.incremental_request),
+        Send(scripted.update([scripted.square(4, new)])),
+        // Nothing more is asked for.
         Receive(wire.pointer_event(0, 2, 2)),
         Tell(served),
       ]),
@@ -202,6 +198,197 @@ pub fn a_drop_answers_a_resize_before_the_first_screen_test() {
   let _ = waldo.move(desktop, 1, 1)
   assert process.receive(resized, 5000)
     == Ok(Error(error.Disconnected("the server closed the connection")))
+}
+
+pub fn a_screenshot_after_the_desktop_grew_shows_all_of_it_test() {
+  let size = scripted.desktop_size(0, 0, 4, 4)
+  let whole = <<3, 0, 0:32, 8:16, 8:16>>
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(scripted.update([size, scripted.square(4, old)])),
+        Await(scripted.incremental_request),
+        Await(wire.set_desktop_size(8, 8, [wire.Screen(7, 0, 0, 8, 8, 9)])),
+        Await(scripted.incremental_request),
+        Send(scripted.update([scripted.desktop_size(1, 0, 8, 8)])),
+        // Late pixels of the resize, before the request has been read.
+        Send(scripted.update([scripted.square(4, old)])),
+        Await(whole),
+        Send(scripted.update([scripted.square(8, old)])),
+        Send(scripted.update([scripted.desktop_size(0, 0, 8, 8)])),
+        Send(scripted.update([scripted.square(8, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let assert Ok(waldo.Still) = waldo.wait_until_still(desktop, 1, 5000)
+  assert waldo.resize(desktop, 8, 8) == Ok(Nil)
+  let assert Ok(shot) = waldo.screenshot(waldo.with_timeout(desktop, 3000))
+  assert #(shot.width, shot.height) == #(8, 8)
+  assert shot.pixels == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 64))
+  waldo.close(desktop)
+}
+
+/// Resizes the 4 by 4 desktop to `size` by `size`, moves the pointer and takes
+/// a screenshot. The server confirms the size first; the pixels it still owes
+/// for the resize, and its answer to any request it read before the move, show
+/// the screen from before the move.
+fn screenshot_after_resizing_to(size: Int) -> BitArray {
+  let whole = <<3, 0, 0:32, size:16, size:16>>
+  let before = scripted.update([scripted.square(size, old)])
+  let after = scripted.update([scripted.square(size, new)])
+  let layout = [wire.Screen(7, 0, 0, size, size, 9)]
+  let first = [scripted.desktop_size(0, 0, 4, 4), scripted.square(4, old)]
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(scripted.update(first)),
+        Await(wire.set_desktop_size(size, size, layout)),
+        Await(<<3, 1, 0:32, 4:16, 4:16>>),
+        Send(scripted.update([scripted.desktop_size(1, 0, size, size)])),
+        Await(whole),
+        // The resize's own repaint, drawn before the pointer moved.
+        Send(before),
+        Send(scripted.update([scripted.desktop_size(0, 0, size, size)])),
+        Send(after),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert waldo.resize(desktop, size, size) == Ok(Nil)
+  // The connection has the screenshot's request before the owed pixels.
+  let assert Ok(Nil) = waldo.move(desktop, 0, 1)
+  let shot = scripted.in_background(fn() { screen(desktop, size) })
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  let assert Ok(pixels) = process.receive(shot, 10_000)
+  waldo.close(desktop)
+  pixels
+}
+
+fn screen(desktop: waldo.Desktop, size: Int) -> BitArray {
+  let assert Ok(shot) = waldo.screenshot(waldo.with_timeout(desktop, 5000))
+  assert #(shot.width, shot.height) == #(size, size)
+  shot.pixels
+}
+
+pub fn a_screenshot_after_shrinking_shows_later_input_test() {
+  assert screenshot_after_resizing_to(2)
+    == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 4))
+}
+
+pub fn a_screenshot_after_growing_shows_later_input_test() {
+  assert screenshot_after_resizing_to(8)
+    == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 64))
+}
+
+/// The server answered in full just before the size changed, so it owes
+/// nothing more and only the retry brings the new screen.
+pub fn a_size_change_after_the_answer_is_asked_about_test() {
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(scripted.full_request),
+        Send(
+          scripted.update([
+            scripted.square(4, old),
+            scripted.desktop_size(0, 0, 2, 2),
+          ]),
+        ),
+        Await(<<3, 1, 0:32, 2:16, 2:16>>),
+        Send(scripted.update([scripted.square(2, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert screen(desktop, 2)
+    == bit_array.concat(list.repeat(<<0, 255, 0, 255>>, 4))
+  waldo.close(desktop)
+}
+
+pub fn a_late_answer_to_a_retry_never_answers_a_screenshot_test() {
+  let held = process.new_subject()
+  let painted = process.new_subject()
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(scripted.update([scripted.desktop_size(0, 0, 4, 4)])),
+        // The retry, which the server holds: the pixels were on their way.
+        Await(scripted.incremental_request),
+        Tell(held),
+        Await(wire.pointer_event(0, 1, 1)),
+        Send(scripted.update([scripted.square(4, old)])),
+        Send(<<2>>),
+        Await(wire.pointer_event(0, 2, 2)),
+        Await(scripted.full_request),
+        // The late answer to the retry repaints everything.
+        Send(scripted.update([scripted.square(4, old)])),
+        Send(scripted.update([scripted.desktop_size(0, 0, 4, 4)])),
+        Send(scripted.update([scripted.square(4, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let assert Ok(Nil) = process.receive(held, 5000)
+  let assert Ok(Nil) = waldo.subscribe(desktop, painted)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(painted, 5000) == Ok(event.Bell)
+  let assert Ok(Nil) = waldo.move(desktop, 2, 2)
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  waldo.close(desktop)
+}
+
+pub fn a_screen_sent_in_two_updates_answers_when_whole_test() {
+  let half = fn(y, pixel) {
+    let head = <<0:16, y:16, 4:16, 2:16, 0:32>>
+    scripted.update([bit_array.concat([head, ..list.repeat(pixel, 8)])])
+  }
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(scripted.full_request),
+        Send(half(0, new)),
+        Send(half(2, new)),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  waldo.close(desktop)
+}
+
+pub fn a_screenshot_after_a_resize_shows_later_input_test() {
+  let resized = process.new_subject()
+  let size = scripted.desktop_size(0, 0, 4, 4)
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(scripted.update([size, scripted.square(4, old)])),
+        Await(scripted.incremental_request),
+        Await(wire.set_desktop_size(4, 4, [wire.Screen(7, 0, 0, 4, 4, 9)])),
+        Receive(scripted.incremental_request),
+        Tell(resized),
+        // Sent before the resize arrived, for the wait's request; the bell
+        // tells the test that it has been read.
+        Send(scripted.update([scripted.square(1, old)])),
+        Send(<<2>>),
+        // The second move comes once the screenshot has been asked for.
+        Await(wire.pointer_event(0, 2, 2)),
+        // The resize, and pixels drawn before the pointer moved.
+        Send(scripted.update([scripted.desktop_size(1, 0, 4, 4)])),
+        Send(scripted.update([scripted.square(4, old)])),
+        Await(scripted.full_request),
+        Send(scripted.update([scripted.desktop_size(0, 0, 4, 4)])),
+        Send(scripted.update([scripted.square(4, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(waldo.Still) = waldo.wait_until_still(desktop, 1, 1000)
+  let resize = scripted.in_background(fn() { waldo.resize(desktop, 4, 4) })
+  let assert Ok(Nil) = process.receive(resized, 5000)
+  let assert Ok(event.Bell) = process.receive(events, 5000)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  let colour = scripted.in_background(fn() { screen_colour(desktop) })
+  let assert Ok(Nil) = waldo.move(desktop, 2, 2)
+  assert process.receive(colour, 5000) == Ok(<<0, 255, 0>>)
+  let assert Ok(Ok(Nil)) = process.receive(resize, 5000)
+  waldo.close(desktop)
 }
 
 pub fn a_resize_the_server_refuses_test() {
@@ -252,6 +439,46 @@ pub fn a_drop_answers_a_resize_and_a_screenshot_test() {
   assert process.receive(resized, 5000) == Ok(Error(dropped))
   assert process.receive(shot, 5000) == Ok(Error(dropped))
   assert process.receive(still, 5000) == Ok(Error(dropped))
+}
+
+// --- Bad messages -----------------------------------------------------------
+
+pub fn a_bad_message_leaves_the_clipboard_before_it_test() {
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(wire.pointer_event(0, 1, 1)),
+        Send(<<3, 0:24, 4:32, "kept":utf8, 99>>),
+      ]),
+    ])
+  let desktop = supervise(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(events, 5000) == Ok(event.ClipboardChanged("kept"))
+  let assert Ok(event.Disconnected(error.ProtocolViolation(_))) =
+    process.receive(events, 5000)
+  assert waldo.clipboard(desktop) == Ok(Some("kept"))
+}
+
+pub fn a_bad_message_after_a_screenshot_answers_it_once_test() {
+  let answer =
+    bit_array.append(scripted.update([scripted.square(4, new)]), <<99>>)
+  let config =
+    scripted.config([
+      list.append(first_screen(), [Await(scripted.full_request), Send(answer)]),
+    ])
+  // In a process of its own: the tests share one mailbox, where events of
+  // other tests may still arrive.
+  let leftover =
+    scripted.in_background(fn() {
+      let assert Ok(desktop) = waldo.connect(config)
+      let assert Ok(_) = waldo.screenshot(desktop)
+      process.new_selector()
+      |> process.select_other(fn(message) { message })
+      |> process.selector_receive(500)
+    })
+  assert process.receive(leftover, 5000) == Ok(Error(Nil))
 }
 
 // --- Input -----------------------------------------------------------------

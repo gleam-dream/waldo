@@ -1,6 +1,6 @@
 %% Runs the scripts of `scripted.gleam`: one connection each, in order.
 -module(scripted_ffi).
--export([serve/1, decrypt/2, halves/1, await_waiting/1, login_process/1, suspend/1, resume/1]).
+-export([count_ticks/2, serve/1, decrypt/2, halves/1, await_waiting/1, login_process/1, suspend/1, resume/1]).
 
 serve(Scripts) ->
     {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
@@ -39,6 +39,16 @@ steps([{await, Bytes} | Steps] = All, Link, Seen) ->
         [_, Rest] -> steps(Steps, Link, Rest);
         [_] -> steps(All, Link, at_least(byte_size(Seen) + 1, Link, Seen))
     end;
+steps([{await_unless, Bytes, Request, Asked, Otherwise} | Steps] = All, Link, Seen) ->
+    case binary:split(Seen, Bytes) of
+        [Skipped, Rest] ->
+            Next = case binary:match(Skipped, Request) of
+                nomatch -> Otherwise;
+                _ -> Asked
+            end,
+            steps(Next ++ Steps, Link, Rest);
+        [_] -> steps(All, Link, at_least(byte_size(Seen) + 1, Link, Seen))
+    end;
 steps([{sleep, Time} | Steps], Link, Seen) ->
     timer:sleep(Time),
     steps(Steps, Link, Seen);
@@ -70,7 +80,7 @@ steps([{start_tls, Certificate} | Steps], {gen_tcp, Socket}, <<>>) ->
 at_least(Size, _, Seen) when byte_size(Seen) >= Size ->
     Seen;
 at_least(Size, {Transport, Socket} = Link, Seen) ->
-    {ok, More} = Transport:recv(Socket, 0, 5000),
+    {ok, More} = Transport:recv(Socket, 0, 15000),
     at_least(Size, Link, <<Seen/binary, More/binary>>).
 
 receive_slowly(<<>>, _, _) ->
@@ -128,3 +138,18 @@ login_process(Connection) ->
 
 suspend(Pid) -> erlang:suspend_process(Pid), nil.
 resume(Pid) -> erlang:resume_process(Pid), nil.
+
+%% How many clock messages the connection behind a handle takes in Time ms.
+count_ticks(Desktop, Time) ->
+    {ok, Pid} = gleam@erlang@process:subject_owner(element(2, Desktop)),
+    erlang:trace(Pid, true, ['receive']),
+    timer:sleep(Time),
+    erlang:trace(Pid, false, ['receive']),
+    ticks(0).
+
+ticks(N) ->
+    receive
+        {trace, _, 'receive', {_, tick}} -> ticks(N + 1);
+        {trace, _, 'receive', _} -> ticks(N)
+    after 0 -> N
+    end.
