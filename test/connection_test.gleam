@@ -737,12 +737,20 @@ pub fn a_login_that_ends_after_a_close_leaves_no_socket_test() {
   assert process.receive(closed, 1000) == Ok(Nil)
 }
 
-pub fn a_tls_session_is_handed_over_test() {
+pub fn an_anonymous_tls_session_is_handed_over_test() {
+  tls_reconnect(257, False)
+}
+
+pub fn a_certificate_tls_session_is_handed_over_test() {
+  tls_reconnect(260, True)
+}
+
+fn tls_reconnect(subtype: Int, certificate: Bool) -> Nil {
   let log_in =
     list.flatten([
       scripted.version("008"),
-      scripted.vencrypt(257),
-      [Send(<<1>>), StartTls(False), Send(<<0:32>>)],
+      scripted.vencrypt(subtype),
+      [Send(<<1>>), StartTls(certificate), Send(<<0:32>>)],
       scripted.enter(),
     ])
   let config =
