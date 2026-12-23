@@ -22,7 +22,7 @@ Invariants:
 - While a supervised connection logs in again, a call answers `Disconnected` at once and a close ends the login and its socket. A login process that dies counts as a failed login.
 - Captures that arrive while a request is in flight are served by the next request, never by the one already sent.
 - A capture never waits on a request sent for a still-screen wait: it sends its own full request at once.
-- A full request is answered once as many pixels as the screen has were painted by updates that began after it (ADR-0006 ). If the screen changes size first, the connection asks again for the new size.
+- A full request is answered once as many pixels as the screen has were painted by updates that began after it (ADR-0006 ). The next full request is sent only then. If the screen changes size first, the part of the area still on the screen is awaited anew, and a screen that grew is asked for again after that.
 - A wait for a still screen answers by its limit, whether or not the server sends anything.
 - On a drop every waiting caller is answered before the session state is discarded.
 - A subscriber is forgotten when its process exits; a process that takes over its name must subscribe again.

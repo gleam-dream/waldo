@@ -20,6 +20,14 @@ pub type Step {
   Outlive(process.Pid)
   /// The client closes its connection.
   Closed
+  /// Skips to `bytes`, then plays `asked` if `request` was among what it
+  /// skipped and `otherwise` if not.
+  AwaitUnless(
+    bytes: BitArray,
+    request: BitArray,
+    asked: List(Step),
+    otherwise: List(Step),
+  )
   Drop
 }
 

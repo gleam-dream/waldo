@@ -93,11 +93,14 @@ type Phase {
 /// The outstanding request for the whole screen; the first one and a resize's
 /// have no captures. It is answered once as many pixels as the screen has
 /// were painted after it was sent. Less can be the answer to an older
-/// incremental request, which may predate the captures' input.
+/// incremental request, which may predate the captures' input. No other full
+/// request is sent before that, since nothing in an answer says which of two
+/// it belongs to.
 type Request {
   Request(
     captures: List(Subject(Result(Capture, Error))),
-    /// The size asked for. The screen may change size meanwhile.
+    /// The area asked for, as far as it is on the screen: a server owes no
+    /// more, also when the screen grows meanwhile.
     width: Int,
     height: Int,
     /// The first update that can answer: one under way when the request was
@@ -156,10 +159,6 @@ type State {
     watchers: List(Watcher),
     /// The one pending `CheckStill`, due when the next watcher is.
     still_check: Option(process.Timer),
-    /// Whether the update being read carried pixels. Servers answer some
-    /// requests with only size or name changes; those do not satisfy a
-    /// capture.
-    painted: Bool,
     /// Updates read so far, which numbers the one being read.
     updates: Int,
     /// Whether this server sends pixels only on a further request after a
@@ -261,7 +260,6 @@ fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
       last_paint: native.monotonic_ms(),
       watchers: [],
       still_check: None,
-      painted: False,
       updates: 0,
       retry_at_once: False,
       queued: [],
@@ -725,7 +723,6 @@ fn advance(state: State) -> Result(State, Ended) {
                 True ->
                   State(
                     ..state,
-                    painted: True,
                     request: option.map(state.request, painted_for(
                       _,
                       state.updates,
@@ -847,6 +844,7 @@ fn resized(state: State, width: Int, height: Int) -> State {
       State(
         ..state,
         framebuffer: framebuffer.resize(state.framebuffer, width, height),
+        request: option.map(state.request, still_owed(_, width, height)),
       )
     }
   }
@@ -889,12 +887,11 @@ fn resize_status(status: Int) -> String {
   }
 }
 
-/// How long to wait for pixels after an update that carried none before
-/// asking again.
+/// How long to wait for the rest of the screen after an update that did not
+/// complete it before asking again.
 const retry_after = 100
 
 fn finish_update(state: State) -> Result(State, Ended) {
-  let painted = state.painted
   // Whatever answered, the server has no request of ours held any more: it
   // merges outstanding requests into the update it sends.
   let state =
@@ -903,24 +900,30 @@ fn finish_update(state: State) -> Result(State, Ended) {
       phase: Idle,
       updates: state.updates + 1,
       watch_pending: False,
-      painted: False,
     )
   case state.request {
     None -> Ok(state)
     Some(request) -> {
-      let same_size =
+      let covers =
         request.width == framebuffer.width(state.framebuffer)
         && request.height == framebuffer.height(state.framebuffer)
-      case same_size, request.missing <= 0, painted {
-        // The server owes only the area it was asked for.
-        False, _, _ -> request_screen(state, request.captures)
-        True, True, _ -> answer(state, request.captures)
-        True, False, True -> Ok(state)
-        True, False, False -> ask_for_pixels(state)
+      case request.missing <= 0, covers {
+        False, _ -> ask_for_pixels(state)
+        True, True -> answer(state, request.captures)
+        // The screen grew, and nothing is owed for the rest of it.
+        True, False -> request_screen(state, request.captures)
       }
     }
   }
   |> result.try(watch)
+}
+
+/// What a server still owes for `request` once the screen has a new size: the
+/// part of the area that is still on the screen, all of it anew.
+fn still_owed(request: Request, width: Int, height: Int) -> Request {
+  let width = int.min(request.width, width)
+  let height = int.min(request.height, height)
+  Request(..request, width:, height:, missing: width * height)
 }
 
 /// Counts `area` pixels, painted by update number `update`.
@@ -1001,7 +1004,7 @@ pub fn still_verdict(
   }
 }
 
-/// After an update without pixels, while the screen is still to come.
+/// After an update that left a part of the screen still to come.
 fn ask_for_pixels(state: State) -> Result(State, Ended) {
   // Some servers follow a size-only update with the pixels for the same
   // request (x11vnc); others wait for another request (TigerVNC).
