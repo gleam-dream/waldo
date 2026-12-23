@@ -388,7 +388,7 @@ fn supervise(config) -> waldo.Desktop {
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(waldo.supervised(config, name))
     |> supervisor.start
-  waldo.named(name, 5000)
+  waldo.named(name)
 }
 
 pub fn a_connection_between_logins_answers_what_it_can_test() {

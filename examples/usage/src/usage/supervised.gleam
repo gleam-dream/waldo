@@ -23,7 +23,7 @@ pub fn start(
   case started {
     Error(error) -> Error(error)
     Ok(_) -> {
-      let desktop = waldo.named(name, 10_000)
+      let desktop = waldo.named(name)
       let _ = waldo.subscribe(desktop, events)
       Ok(desktop)
     }

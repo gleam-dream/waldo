@@ -393,7 +393,7 @@ fn supervised_reconnect() -> Nil {
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(waldo.supervised(server(15_905), name))
     |> supervisor.start
-  let desktop = waldo.named(name, 5000)
+  let desktop = waldo.named(name)
   let events = process.new_subject()
   let assert Ok(Nil) = waldo.subscribe(desktop, events)
   let assert Ok(_) = waldo.screenshot(desktop)

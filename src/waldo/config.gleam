@@ -50,15 +50,13 @@ pub type Config {
     /// Milliseconds for connecting, TLS and logging in together. Running out
     /// of them is a `Timeout`.
     connect_timeout: Int,
-    /// Milliseconds each operation waits for its reply.
-    timeout: Int,
   )
 }
 
 /// A configuration for `host` on port 5900 (display `:0`) with no
-/// credentials, opportunistic encryption, a shared session, a 10 second
-/// connect timeout and a 10 second operation timeout. Change fields with
-/// record update syntax.
+/// credentials, opportunistic encryption, a shared session and a 10 second
+/// connect timeout. Change fields with record update syntax. How long each
+/// operation waits is a matter of the handle: see `waldo.with_timeout`.
 pub fn new(host: String) -> Config {
   Config(
     host:,
@@ -67,6 +65,5 @@ pub fn new(host: String) -> Config {
     encryption: Opportunistic,
     shared: True,
     connect_timeout: 10_000,
-    timeout: 10_000,
   )
 }

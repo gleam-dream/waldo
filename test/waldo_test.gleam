@@ -481,7 +481,7 @@ pub fn a_call_to_a_name_released_before_the_send_is_disconnected_test() {
   use <- while_flickering(name, fn() { Nil })
   use <- repeat(sends)
   // Found, the process never answers.
-  case waldo.info(waldo.named(name, 0)) {
+  case waldo.info(waldo.with_timeout(waldo.named(name), 0)) {
     Error(error.Timeout) -> Nil
     other -> {
       assert other == Error(error.Disconnected("the connection is not running"))
@@ -495,7 +495,7 @@ pub fn unsubscribing_from_a_name_released_before_the_send_does_nothing_test() {
   let events = process.new_subject()
   use <- while_flickering(name, fn() { Nil })
   use <- repeat(sends)
-  waldo.unsubscribe(waldo.named(name, 0), events)
+  waldo.unsubscribe(waldo.with_timeout(waldo.named(name), 0), events)
 }
 
 /// Runs `body` while a process that ran `prepare` under `name` keeps
