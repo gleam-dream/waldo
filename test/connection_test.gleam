@@ -11,6 +11,7 @@ import waldo
 import waldo/error
 import waldo/event
 import waldo/internal/protocol/wire
+import waldo/key
 
 const old = <<255, 0, 0, 0>>
 
@@ -248,6 +249,102 @@ pub fn a_drop_answers_a_resize_and_a_screenshot_test() {
   assert process.receive(shot, 5000) == Ok(Error(dropped))
   assert process.receive(still, 5000) == Ok(Error(dropped))
 }
+
+// --- Input -----------------------------------------------------------------
+
+/// Runs `call` and checks that it sends exactly `events`.
+fn sends(
+  events: List(BitArray),
+  call: fn(waldo.Desktop) -> Result(Nil, error.Error),
+) -> Nil {
+  let sent = process.new_subject()
+  // The marker shows that nothing else came before it.
+  let marker = wire.key_event(True, 0x7a)
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Receive(bit_array.concat(list.append(events, [marker]))),
+        Tell(sent),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let assert Ok(Nil) = call(desktop)
+  let assert Ok(Nil) = waldo.key_down(desktop, key.Keysym(0x7a))
+  assert process.receive(sent, 5000) == Ok(Nil)
+  waldo.close(desktop)
+}
+
+pub fn clicks_test() {
+  let click = fn(mask) {
+    [wire.pointer_event(mask, 1, 2), wire.pointer_event(0, 1, 2)]
+  }
+  let move = wire.pointer_event(0, 1, 2)
+  sends([move, ..click(1)], waldo.click(_, 1, 2))
+  sends([move, ..click(4)], waldo.right_click(_, 1, 2))
+  sends([move, ..list.append(click(1), click(1))], waldo.double_click(_, 1, 2))
+  sends([move, ..click(2)], waldo.click_with(_, 1, 2, waldo.MiddleButton, 0))
+  sends([move, ..click(16)], waldo.scroll(_, 1, 2, waldo.ScrollDown, 1))
+}
+
+pub fn a_held_button_stays_down_while_the_pointer_moves_test() {
+  sends(
+    [
+      wire.pointer_event(2, 0, 0),
+      wire.pointer_event(2, 3, 1),
+      wire.pointer_event(0, 3, 1),
+    ],
+    fn(desktop) {
+      let assert Ok(Nil) = waldo.press_button(desktop, waldo.MiddleButton)
+      let assert Ok(Nil) = waldo.move(desktop, 3, 1)
+      waldo.release_button(desktop, waldo.MiddleButton)
+    },
+  )
+}
+
+pub fn keys_release_in_reverse_order_test() {
+  let control = key.keysym(key.Control)
+  let chord = [
+    wire.key_event(True, control),
+    wire.key_event(True, 0x63),
+    wire.key_event(False, 0x63),
+    wire.key_event(False, control),
+  ]
+  sends(chord, waldo.press(_, "ctrl+c"))
+  sends(chord, waldo.press_keys(_, [key.Control, key.Character("c")]))
+  sends([wire.key_event(False, control)], waldo.key_up(_, key.Control))
+}
+
+// --- Compressed rectangles --------------------------------------------------
+
+pub fn each_compressed_encoding_keeps_one_stream_test() {
+  // Two halves of one zlib stream, so the second needs the first's state.
+  let rectangles = fn(encoding, data) {
+    let #(first, second) = halves(data)
+    list.map([first, second], fn(half) {
+      let length = bit_array.byte_size(half)
+      scripted.update([
+        <<0:32, 4:16, 4:16, encoding:32, length:32, half:bits>>,
+      ])
+    })
+  }
+  let zlib = rectangles(6, bit_array.concat(list.repeat(new, 16)))
+  let zrle = rectangles(16, <<1, 0, 0, 255>>)
+  let answers =
+    list.flat_map(list.append(zlib, zrle), fn(update) {
+      [Await(scripted.full_request), Send(update)]
+    })
+  let assert Ok(desktop) =
+    waldo.connect(scripted.config([list.append(first_screen(), answers)]))
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  assert screen_colour(desktop) == <<0, 0, 255>>
+  assert screen_colour(desktop) == <<0, 0, 255>>
+  waldo.close(desktop)
+}
+
+/// `data` twice in one zlib stream, cut where the first copy ends.
+@external(erlang, "scripted_ffi", "halves")
+fn halves(data: BitArray) -> #(BitArray, BitArray)
 
 // --- Names ------------------------------------------------------------------
 
