@@ -6,11 +6,6 @@ Security fixes are released for the latest minor version published on
 [Hex](https://hex.pm/packages/waldo). Older versions do not receive patches;
 upgrade to the latest release to get a fix.
 
-| Version                     | Supported |
-| --------------------------- | --------- |
-| Latest minor release on Hex | Yes       |
-| Older releases              | No        |
-
 ## Reporting a vulnerability
 
 Please do not open a public issue for a suspected vulnerability. Email

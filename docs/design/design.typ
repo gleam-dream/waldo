@@ -15,7 +15,7 @@
     #goal(title: "Give a program eyes and hands on a remote desktop")[
       One call each to connect, see the whole screen, point, click, drag,
       scroll, type, press chords, read and write the clipboard and resize the
-      desktop. Every call returns a typed result.
+      desktop. Every call that can fail returns a typed result.
     ]
     #goal(title: "Log in to the servers people run")[
       TigerVNC, x11vnc, libvncserver-based servers, QEMU and macOS Screen
@@ -87,8 +87,7 @@
         through a monitor, not a link: its owner's exit closes it, and its own
         end never kills the owner.],
       [A #term("term-supervised") connection keeps its process across drops
-        and reconnects with backoff, so an outage does not exhaust the
-        supervisor's restart intensity. #adr(2) records the choice.],
+        and reconnects with backoff. #adr(2) records why.],
       [Protocol parsing, decoding and the #term("term-framebuffer") are pure
         functions over bytes; only the connection and login perform I/O.],
     )
@@ -213,12 +212,12 @@
           answers `Disconnected`, and an event is dropped.],
       ),
       side-effects: ([Messages to the connection process only.],),
-      verification: [Unit tests for keys and images; the live suite drives
-        every operation against real servers. The README's examples are
+      verification: [Unit tests for keys and images; the live suite works
+        real servers through this interface. The README's examples are
         compiled from `examples/usage`, which `dev/live` runs against the
         same servers, so a public signature change breaks the build before
         it breaks a reader.],
-      paths: ("src", "src/waldo"),
+      paths: ("src",),
     )
 
     #unit(
@@ -263,11 +262,11 @@
         [Opens, writes and upgrades the socket; timers for retries and
           reconnects.],
       ),
-      verification: [Unit tests for the choice of security, the connect
-        timeout during TCP and TLS, the exit of a named subscriber, and a
-        scripted server that pauses inside an update during a still-screen
-        wait. The live suite:
-        every login type, wrong credentials, TLS policy, drops, owner exit,
+      verification: [Unit tests for the choice of security and the exit of a
+        named subscriber. Scripted servers for each login, the connect
+        timeout during TCP and TLS, which update answers a screenshot,
+        resizes and reconnects. The live suite: None, VNC password, anonymous
+        and X.509 TLS logins, wrong credentials, TLS policy, drops, owner exit,
         supervised reconnect through a restart and a long outage, and a
         still-screen wait on an idle screen, after a change and on a screen
         that keeps changing.],

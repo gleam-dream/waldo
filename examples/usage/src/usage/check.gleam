@@ -6,7 +6,7 @@ import usage/login
 import usage/supervised
 import usage/tour
 import waldo
-import waldo/config.{Config, NoCredentials}
+import waldo/config.{Config}
 
 pub fn main() -> Nil {
   let none = Config(..config.new("127.0.0.1"), port: 15_900)
@@ -19,8 +19,7 @@ pub fn main() -> Nil {
   waldo.close(desktop)
 
   let events = process.new_subject()
-  let assert Ok(desktop) =
-    supervised.start(Config(..none, credentials: NoCredentials), events)
+  let assert Ok(desktop) = supervised.start(none, events)
   let assert Ok(_) = waldo.info(desktop)
   waldo.close(desktop)
   io.println("usage: examples ran against the live servers")

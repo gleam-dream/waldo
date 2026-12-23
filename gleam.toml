@@ -2,7 +2,6 @@ name = "waldo"
 version = "0.1.0"
 target = "erlang"
 gleam = ">= 1.18.0"
-internal_modules = ["waldo/internal", "waldo/internal/*", "waldo/internal/protocol/*"]
 licenses = ["Apache-2.0"]
 description = "Connect to a remote desktop over VNC (RFB) and see, point, type and copy from Gleam on the BEAM."
 repository = { type = "github", user = "gleam-dream", repo = "waldo" }
