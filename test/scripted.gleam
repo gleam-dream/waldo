@@ -16,6 +16,14 @@ pub type Step {
   Await(BitArray)
   StartTls(with_certificate: Bool)
   Tell(Subject(Nil))
+  /// Reads nothing for this many milliseconds.
+  Sleep(Int)
+  /// The client's next bytes are exactly these, read at 4 MB a second.
+  ReceiveSlowly(BitArray)
+  /// Goes on once this process has ended.
+  Outlive(process.Pid)
+  /// The client closes its connection.
+  Closed
   Drop
 }
 
@@ -45,16 +53,28 @@ pub fn log_in() -> List(Step) {
   ])
 }
 
-/// From ClientInit to the client's first request, for a 4 by 4 desktop.
-pub fn enter() -> List(Step) {
+/// Agrees on VeNCrypt 0.2 and `subtype`, the only one offered.
+pub fn vencrypt(subtype: Int) -> List(Step) {
   [
-    Receive(<<1>>),
-    Send(<<
-      4:16, 4:16, 32, 24, 0, 1, 255:16, 255:16, 255:16, 0, 8, 16, 0:24, 4:32,
-      "test":utf8,
-    >>),
-    Await(full_request),
+    Send(<<1, 19>>),
+    Receive(<<19>>),
+    Send(<<0, 2>>),
+    Receive(<<0, 2>>),
+    Send(<<0>>),
+    Send(<<1, subtype:32>>),
+    Receive(<<subtype:32>>),
   ]
+}
+
+/// Describes a 4 by 4 desktop, which completes the login.
+pub const server_init = <<
+  4:16, 4:16, 32, 24, 0, 1, 255:16, 255:16, 255:16, 0, 8, 16, 0:24, 4:32,
+  "test":utf8,
+>>
+
+/// From ClientInit to the client's first request.
+pub fn enter() -> List(Step) {
+  [Receive(<<1>>), Send(server_init), Await(full_request)]
 }
 
 pub fn update(rectangles: List(BitArray)) -> BitArray {

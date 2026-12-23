@@ -2,15 +2,19 @@
 //// servers.
 
 import gleam/bit_array
-import gleam/erlang/process
+import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
-import scripted.{Await, Drop, Receive, Send, Tell}
+import gleam/string
+import scripted.{Await, Closed, Drop, Outlive, Receive, Send, StartTls, Tell}
 import waldo
+import waldo/config.{Config, Required, Unverified}
 import waldo/error
 import waldo/event
+import waldo/internal/handshake
 import waldo/internal/protocol/wire
+import waldo/internal/session
 import waldo/key
 
 const old = <<255, 0, 0, 0>>
@@ -269,7 +273,8 @@ fn sends(
     ])
   let assert Ok(desktop) = waldo.connect(config)
   let assert Ok(Nil) = call(desktop)
-  let assert Ok(Nil) = waldo.key_down(desktop, key.Keysym(0x7a))
+  let assert Ok(letter_z) = key.character("z")
+  let assert Ok(Nil) = waldo.key_down(desktop, letter_z)
   assert process.receive(sent, 5000) == Ok(Nil)
   waldo.close(desktop)
 }
@@ -302,7 +307,8 @@ pub fn a_held_button_stays_down_while_the_pointer_moves_test() {
 }
 
 pub fn keys_release_in_reverse_order_test() {
-  let control = key.keysym(key.Control)
+  let control = key.keysym(key.control)
+  let assert Ok(letter_c) = key.character("c")
   let chord = [
     wire.key_event(True, control),
     wire.key_event(True, 0x63),
@@ -310,8 +316,25 @@ pub fn keys_release_in_reverse_order_test() {
     wire.key_event(False, control),
   ]
   sends(chord, waldo.press(_, "ctrl+c"))
-  sends(chord, waldo.press_keys(_, [key.Control, key.Keysym(0x63)]))
-  sends([wire.key_event(False, control)], waldo.key_up(_, key.Control))
+  sends(chord, waldo.press_keys(_, [key.control, letter_c]))
+  sends([wire.key_event(False, control)], waldo.key_up(_, key.control))
+}
+
+/// A character that no key types is refused before anything is sent.
+pub fn text_that_cannot_be_typed_sends_nothing_test() {
+  let next = process.new_subject()
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Receive(wire.pointer_event(0, 1, 1)),
+        Tell(next),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert waldo.type_text(desktop, "a\u{1}b") == Error(error.CannotType("\u{1}"))
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(next, 5000) == Ok(Nil)
+  waldo.close(desktop)
 }
 
 pub fn a_line_end_is_one_enter_test() {
@@ -320,7 +343,7 @@ pub fn a_line_end_is_one_enter_test() {
       [wire.key_event(True, keysym), wire.key_event(False, keysym)]
     })
   }
-  let enter = key.keysym(key.Enter)
+  let enter = key.keysym(key.enter)
   sends(typed([0x61, enter, 0x62]), waldo.type_text(_, "a\r\nb"))
   sends(typed([0x61, enter, 0x62]), waldo.type_text(_, "a\nb"))
   sends(typed([enter, enter]), waldo.type_text(_, "\r\r"))
@@ -359,6 +382,26 @@ pub fn each_compressed_encoding_keeps_one_stream_test() {
 @external(erlang, "scripted_ffi", "halves")
 fn halves(data: BitArray) -> #(BitArray, BitArray)
 
+pub fn a_copy_from_outside_the_screen_ends_the_connection_test() {
+  let copy_from = fn(x, y) {
+    let copy = <<0:32, 2:16, 2:16, 1:32, x:16, y:16>>
+    let config =
+      scripted.config([
+        list.append(first_screen(), [
+          Await(scripted.full_request),
+          Send(scripted.update([scripted.square(4, old), copy])),
+        ]),
+      ])
+    let assert Ok(desktop) = waldo.connect(config)
+    waldo.screenshot(desktop)
+  }
+  let refused =
+    Error(error.ProtocolViolation("CopyRect from outside the screen"))
+  let assert Ok(_) = copy_from(2, 2)
+  assert copy_from(3, 0) == refused
+  assert copy_from(0, 3) == refused
+}
+
 // --- Names ------------------------------------------------------------------
 
 pub fn a_new_desktop_name_test() {
@@ -383,12 +426,18 @@ pub fn a_new_desktop_name_test() {
 // --- Supervised -------------------------------------------------------------
 
 fn supervise(config) -> waldo.Desktop {
+  let #(desktop, _) = supervise_process(config)
+  desktop
+}
+
+fn supervise_process(config) -> #(waldo.Desktop, process.Pid) {
   let name = process.new_name("waldo_supervised")
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(waldo.supervised(config, name))
     |> supervisor.start
-  waldo.named(name)
+  let assert Ok(connection) = process.named(name)
+  #(waldo.named(name), connection)
 }
 
 pub fn a_connection_between_logins_answers_what_it_can_test() {
@@ -458,4 +507,184 @@ fn drain(events, seen) {
     Ok(received) -> drain(events, [received, ..seen])
     Error(Nil) -> list.reverse(seen)
   }
+}
+
+pub fn subscribing_twice_tells_each_event_once_test() {
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(wire.pointer_event(0, 1, 1)),
+        Send(<<2>>),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(events, 5000) == Ok(event.Bell)
+  waldo.close(desktop)
+  let assert Ok(event.Disconnected(_)) = process.receive(events, 5000)
+  assert process.receive(events, 0) == Error(Nil)
+}
+
+// --- Logging in again -------------------------------------------------------
+
+@external(erlang, "scripted_ffi", "login_process")
+fn login_process(connection: process.Pid) -> process.Pid
+
+@external(erlang, "scripted_ffi", "suspend")
+fn suspend(pid: process.Pid) -> Nil
+
+@external(erlang, "scripted_ffi", "resume")
+fn resume(pid: process.Pid) -> Nil
+
+fn await_exit(pid: process.Pid) -> Nil {
+  let monitor = process.monitor(pid)
+  let assert Ok(_) =
+    process.new_selector()
+    |> process.select_specific_monitor(monitor, fn(down) { down })
+    |> process.selector_receive(5000)
+  Nil
+}
+
+/// Answers the login's own request, then a screenshot.
+fn screens() -> List(scripted.Step) {
+  let screen = Send(scripted.update([scripted.square(4, new)]))
+  [screen, Await(scripted.full_request), screen]
+}
+
+/// A supervised connection whose first session dropped and whose next login
+/// has begun. Its server then follows `login`, and `then` for the login after.
+fn logging_in_again(
+  login: List(scripted.Step),
+  then: List(List(scripted.Step)),
+) -> #(waldo.Desktop, process.Pid) {
+  let trying = process.new_subject()
+  let first =
+    list.append(first_screen(), [Await(wire.pointer_event(0, 1, 1)), Drop])
+  let second = list.flatten([scripted.version("008"), [Tell(trying)], login])
+  let supervised = supervise_process(scripted.config([first, second, ..then]))
+  let assert Ok(Nil) = waldo.move(supervised.0, 1, 1)
+  let assert Ok(Nil) = process.receive(trying, 5000)
+  // Any answer shows that the connection has the login process on record.
+  let assert Ok(_) = waldo.clipboard(supervised.0)
+  supervised
+}
+
+pub fn a_call_during_a_login_is_answered_at_once_test() {
+  let #(desktop, _) = logging_in_again([], [])
+  let assert Error(error.Disconnected("reconnecting after: " <> _)) =
+    waldo.info(waldo.with_timeout(desktop, 1000))
+}
+
+pub fn closing_during_a_login_ends_it_test() {
+  let closed = process.new_subject()
+  let #(desktop, connection) = logging_in_again([Closed, Tell(closed)], [])
+  waldo.close(waldo.with_timeout(desktop, 1000))
+  await_exit(connection)
+  assert process.receive(closed, 1000) == Ok(Nil)
+}
+
+pub fn a_login_process_that_dies_is_followed_by_another_login_test() {
+  let closed = process.new_subject()
+  let #(desktop, connection) =
+    logging_in_again([Closed, Tell(closed)], [
+      list.append(scripted.log_in(), screens()),
+    ])
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  process.kill(login_process(connection))
+  assert process.receive(closed, 1000) == Ok(Nil)
+  // The connection itself lived on, with its subscribers.
+  assert process.receive(events, 5000) == Ok(event.Reconnected)
+  assert screen_colour(desktop) == <<0, 255, 0>>
+}
+
+@external(erlang, "erlang", "element")
+fn element(index: Int, desktop: waldo.Desktop) -> Subject(session.Message)
+
+/// The moment between telling a result and handing the socket over is too
+/// short to hit, so the test tells the result in the login process's place.
+pub fn a_login_process_killed_before_the_hand_over_test() {
+  let closed = process.new_subject()
+  let #(desktop, connection) = logging_in_again([Closed], [])
+  let login = login_process(connection)
+  let other =
+    scripted.config([
+      list.append(scripted.version("008"), [
+        Send(<<1, 1>>),
+        Receive(<<1>>),
+        Send(<<0:32>>),
+        Receive(<<1>>),
+        Send(scripted.server_init),
+        Closed,
+        Tell(closed),
+      ]),
+    ])
+  let assert Ok(logged_in) = handshake.run(other)
+  process.send(element(2, desktop), session.LoggedIn(login, Ok(logged_in)))
+  process.kill(login)
+  assert process.receive(closed, 1000) == Ok(Nil)
+  let assert Error(error.Disconnected(reason)) = waldo.info(desktop)
+  assert string.ends_with(reason, "the login process exited")
+}
+
+pub fn a_login_that_ends_after_a_close_leaves_no_socket_test() {
+  let closed = process.new_subject()
+  let gate = process.spawn_unlinked(fn() { process.sleep_forever() })
+  let #(desktop, connection) =
+    logging_in_again(
+      [
+        Send(<<1, 1>>),
+        Receive(<<1>>),
+        Send(<<0:32>>),
+        Receive(<<1>>),
+        Outlive(gate),
+        Send(scripted.server_init),
+        Closed,
+        Tell(closed),
+      ],
+      [],
+    )
+  let login = login_process(connection)
+  suspend(connection)
+  let closing = scripted.in_background(fn() { waldo.close(desktop) })
+  process.kill(gate)
+  // The login has handed its socket over, behind the close.
+  await_exit(login)
+  resume(connection)
+  let assert Ok(_) = process.receive(closing, 5000)
+  await_exit(connection)
+  assert process.receive(closed, 1000) == Ok(Nil)
+}
+
+pub fn an_anonymous_tls_session_is_handed_over_test() {
+  tls_reconnect(257, False)
+}
+
+pub fn a_certificate_tls_session_is_handed_over_test() {
+  tls_reconnect(260, True)
+}
+
+fn tls_reconnect(subtype: Int, certificate: Bool) -> Nil {
+  let log_in =
+    list.flatten([
+      scripted.version("008"),
+      scripted.vencrypt(subtype),
+      [Send(<<1>>), StartTls(certificate), Send(<<0:32>>)],
+      scripted.enter(),
+    ])
+  let config =
+    scripted.config([
+      list.append(log_in, [Await(wire.pointer_event(0, 1, 1)), Drop]),
+      list.append(log_in, screens()),
+    ])
+  let desktop = supervise(Config(..config, encryption: Required(Unverified)))
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  let assert Ok(event.Disconnected(_)) = process.receive(events, 5000)
+  assert process.receive(events, 5000) == Ok(event.Reconnected)
+  assert screen_colour(desktop) == <<0, 255, 0>>
 }

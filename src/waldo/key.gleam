@@ -1,106 +1,203 @@
-//// Keys, and their X11 keysyms as RFB sends them. `character` and `function`
-//// make the keys that only exist for some values.
+//// Keys, as the X11 keysyms that RFB sends. Compare keys with `==`; two are
+//// equal exactly when the server receives the same number for both.
 
 import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
 
-pub type Key {
-  Enter
-  Tab
-  Escape
-  Backspace
-  Delete
-  Insert
-  Space
-  Home
-  End
-  PageUp
-  PageDown
-  Up
-  Down
-  Left
-  Right
-  Shift
-  Control
-  Alt
-  /// The Windows key; macOS servers usually map it to Command.
-  Super
-  Meta
-  CapsLock
-  PrintScreen
-  Menu
-  /// Any X11 keysym, for keys this type does not name. `character` and
-  /// `function` give it.
-  Keysym(Int)
+/// One key. The constants here, `character`, `parse` and `from_keysym` make
+/// them.
+pub opaque type Key {
+  Key(keysym: Int)
 }
 
+pub const enter = Key(0xff0d)
+
+pub const tab = Key(0xff09)
+
+pub const escape = Key(0xff1b)
+
+pub const backspace = Key(0xff08)
+
+pub const delete = Key(0xffff)
+
+pub const insert = Key(0xff63)
+
+pub const space = Key(0x20)
+
+pub const home = Key(0xff50)
+
+pub const end = Key(0xff57)
+
+pub const page_up = Key(0xff55)
+
+pub const page_down = Key(0xff56)
+
+pub const up = Key(0xff52)
+
+pub const down = Key(0xff54)
+
+pub const left = Key(0xff51)
+
+pub const right = Key(0xff53)
+
+pub const shift = Key(0xffe1)
+
+pub const control = Key(0xffe3)
+
+pub const alt = Key(0xffe9)
+
+/// The Windows key; macOS servers usually map it to Command.
+pub const super = Key(0xffeb)
+
+pub const meta = Key(0xffe7)
+
+pub const caps_lock = Key(0xffe5)
+
+pub const print_screen = Key(0xff61)
+
+pub const menu = Key(0xff67)
+
+pub const f1 = Key(0xffbe)
+
+pub const f2 = Key(0xffbf)
+
+pub const f3 = Key(0xffc0)
+
+pub const f4 = Key(0xffc1)
+
+pub const f5 = Key(0xffc2)
+
+pub const f6 = Key(0xffc3)
+
+pub const f7 = Key(0xffc4)
+
+pub const f8 = Key(0xffc5)
+
+pub const f9 = Key(0xffc6)
+
+pub const f10 = Key(0xffc7)
+
+pub const f11 = Key(0xffc8)
+
+pub const f12 = Key(0xffc9)
+
+pub const f13 = Key(0xffca)
+
+pub const f14 = Key(0xffcb)
+
+pub const f15 = Key(0xffcc)
+
+pub const f16 = Key(0xffcd)
+
+pub const f17 = Key(0xffce)
+
+pub const f18 = Key(0xffcf)
+
+pub const f19 = Key(0xffd0)
+
+pub const f20 = Key(0xffd1)
+
+pub const f21 = Key(0xffd2)
+
+pub const f22 = Key(0xffd3)
+
+pub const f23 = Key(0xffd4)
+
+pub const f24 = Key(0xffd5)
+
+pub const f25 = Key(0xffd6)
+
+pub const f26 = Key(0xffd7)
+
+pub const f27 = Key(0xffd8)
+
+pub const f28 = Key(0xffd9)
+
+pub const f29 = Key(0xffda)
+
+pub const f30 = Key(0xffdb)
+
+pub const f31 = Key(0xffdc)
+
+pub const f32 = Key(0xffdd)
+
+pub const f33 = Key(0xffde)
+
+pub const f34 = Key(0xffdf)
+
+pub const f35 = Key(0xffe0)
+
 /// The key of one character as typed, such as `"a"`, `"A"`, `"é"` or `"€"`.
-/// Servers apply Shift themselves for upper-case letters and symbols. An error
-/// unless `text` is exactly one code point or line end.
+/// Servers apply Shift themselves for upper-case letters and symbols.
+///
+/// A line feed or carriage return is `enter`; a tab, backspace, escape or
+/// delete character is the key of that name. An error for any other control
+/// character, which has no key, and unless `text` is exactly one code point:
+/// an accented letter can be two.
 pub fn character(text: String) -> Result(Key, Nil) {
-  case text_keysyms(text) {
-    [keysym] -> Ok(Keysym(keysym))
+  case string.to_utf_codepoints(text) {
+    [codepoint] -> from_codepoint(codepoint)
     _ -> Error(Nil)
   }
 }
 
-/// Function key F1 to F35; an error for any other number.
-pub fn function(number: Int) -> Result(Key, Nil) {
-  case number >= 1 && number <= 35 {
-    True -> Ok(Keysym(0xffbe + number - 1))
+fn from_codepoint(codepoint: UtfCodepoint) -> Result(Key, Nil) {
+  case string.utf_codepoint_to_int(codepoint) {
+    0x0a | 0x0d -> Ok(enter)
+    0x09 -> Ok(tab)
+    0x08 -> Ok(backspace)
+    0x1b -> Ok(escape)
+    0x7f -> Ok(delete)
+    value if value < 0x20 || value > 0x7f && value < 0xa0 -> Error(Nil)
+    value if value <= 0xff -> Ok(Key(value))
+    value -> Ok(Key(unicode + value))
+  }
+}
+
+/// Where X11 numbers the characters from U+0100 on, by code point.
+const unicode = 0x01000000
+
+/// The key of any other X11 keysym, such as `0x1008ff13`, which raises the
+/// volume.
+///
+/// An error for a number that is no keysym: the code of a control character, a
+/// number above `0x1fffffff`, and in the Unicode block, `0x01000000` to
+/// `0x01ffffff`, all that is no character from U+0100 on. X11 has older numbers
+/// for some of those characters: `from_keysym(0x20ac)` and `character("€")` are
+/// different keys, because the server receives different numbers.
+pub fn from_keysym(value: Int) -> Result(Key, Nil) {
+  let is_keysym = case value {
+    _ if value < 0x20 || value > 0x1fffffff -> False
+    _ if value >= 0x7f && value <= 0x9f -> False
+    _ if value >= unicode && value <= 0x01ffffff -> {
+      let codepoint = value - unicode
+      codepoint >= 0x100 && string.utf_codepoint(codepoint) |> result.is_ok
+    }
+    _ -> True
+  }
+  case is_keysym {
+    True -> Ok(Key(value))
     False -> Error(Nil)
   }
 }
 
 /// The X11 keysym RFB sends for `key`.
 pub fn keysym(key: Key) -> Int {
-  case key {
-    Enter -> 0xff0d
-    Tab -> 0xff09
-    Escape -> 0xff1b
-    Backspace -> 0xff08
-    Delete -> 0xffff
-    Insert -> 0xff63
-    Space -> 0x20
-    Home -> 0xff50
-    End -> 0xff57
-    PageUp -> 0xff55
-    PageDown -> 0xff56
-    Left -> 0xff51
-    Up -> 0xff52
-    Right -> 0xff53
-    Down -> 0xff54
-    Shift -> 0xffe1
-    Control -> 0xffe3
-    Alt -> 0xffe9
-    Super -> 0xffeb
-    Meta -> 0xffe7
-    CapsLock -> 0xffe5
-    PrintScreen -> 0xff61
-    Menu -> 0xff67
-    Keysym(value) -> value
-  }
+  key.keysym
 }
 
-/// The keysyms that type `text`, one per code point: Latin-1 code points map to
-/// themselves, a line end (`"\n"`, `"\r\n"` or `"\r"`) to Enter, a tab to Tab,
-/// and every other code point to the Unicode keysym range.
+/// The keys that type `text`, one per code point, with a line end (`"\n"`,
+/// `"\r\n"` or `"\r"`) as one Enter. The error is the first character without a
+/// key.
 @internal
-pub fn text_keysyms(text: String) -> List(Int) {
+pub fn text(text: String) -> Result(List(Key), String) {
   string.replace(text, "\r\n", "\n")
   |> string.to_utf_codepoints
-  |> list.map(fn(codepoint) {
-    case string.utf_codepoint_to_int(codepoint) {
-      0x0a | 0x0d -> keysym(Enter)
-      0x09 -> keysym(Tab)
-      0x08 -> keysym(Backspace)
-      0x1b -> keysym(Escape)
-      value if value >= 0x20 && value <= 0x7e -> value
-      value if value >= 0xa0 && value <= 0xff -> value
-      value -> 0x01000000 + value
-    }
+  |> list.try_map(fn(codepoint) {
+    from_codepoint(codepoint)
+    |> result.replace_error(string.from_utf_codepoints([codepoint]))
   })
 }
 
@@ -123,34 +220,36 @@ pub fn parse(chord: String) -> Result(List(Key), String) {
 
 fn named(name: String) -> Result(Key, Nil) {
   case string.lowercase(string.trim(name)) {
-    "ctrl" | "control" -> Ok(Control)
-    "shift" -> Ok(Shift)
-    "alt" | "option" | "opt" -> Ok(Alt)
-    "super" | "win" | "windows" | "cmd" | "command" -> Ok(Super)
-    "meta" -> Ok(Meta)
-    "enter" | "return" -> Ok(Enter)
-    "tab" -> Ok(Tab)
-    "esc" | "escape" -> Ok(Escape)
-    "backspace" -> Ok(Backspace)
-    "delete" | "del" -> Ok(Delete)
-    "insert" | "ins" -> Ok(Insert)
-    "space" -> Ok(Space)
-    "home" -> Ok(Home)
-    "end" -> Ok(End)
-    "pageup" | "pgup" -> Ok(PageUp)
-    "pagedown" | "pgdn" -> Ok(PageDown)
-    "up" -> Ok(Up)
-    "down" -> Ok(Down)
-    "left" -> Ok(Left)
-    "right" -> Ok(Right)
-    "capslock" -> Ok(CapsLock)
-    "printscreen" | "print" -> Ok(PrintScreen)
-    "menu" -> Ok(Menu)
+    "ctrl" | "control" -> Ok(control)
+    "shift" -> Ok(shift)
+    "alt" | "option" | "opt" -> Ok(alt)
+    "super" | "win" | "windows" | "cmd" | "command" -> Ok(super)
+    "meta" -> Ok(meta)
+    "enter" | "return" -> Ok(enter)
+    "tab" -> Ok(tab)
+    "esc" | "escape" -> Ok(escape)
+    "backspace" -> Ok(backspace)
+    "delete" | "del" -> Ok(delete)
+    "insert" | "ins" -> Ok(insert)
+    "space" -> Ok(space)
+    "home" -> Ok(home)
+    "end" -> Ok(end)
+    "pageup" | "pgup" -> Ok(page_up)
+    "pagedown" | "pgdn" -> Ok(page_down)
+    "up" -> Ok(up)
+    "down" -> Ok(down)
+    "left" -> Ok(left)
+    "right" -> Ok(right)
+    "capslock" -> Ok(caps_lock)
+    "printscreen" | "print" -> Ok(print_screen)
+    "menu" -> Ok(menu)
     "plus" -> character("+")
     "f" <> number ->
-      int.parse(number)
-      |> result.try(function)
-      |> result.lazy_or(fn() { character(string.trim(name)) })
+      case int.parse(number) {
+        Ok(number) if number >= 1 && number <= 35 ->
+          Ok(Key(f1.keysym + number - 1))
+        _ -> character(string.trim(name))
+      }
     _ -> character(string.trim(name))
   }
 }

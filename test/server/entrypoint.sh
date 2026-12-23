@@ -30,6 +30,10 @@ case "${1:-none}" in
     sleep 1
     x11vnc -display :1 -rfbport 5900 -forever -shared -nopw -quiet &
     ;;
+  *)
+    echo "unknown server: $1" >&2
+    exit 1
+    ;;
 esac
 sleep 1
 xterm -geometry 80x24+0+0 &

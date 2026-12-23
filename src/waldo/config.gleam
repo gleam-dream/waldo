@@ -49,6 +49,14 @@ pub type Config {
     shared: Bool,
     /// Milliseconds for connecting, TLS and logging in together. Running out
     /// of them is a `Timeout`.
+    ///
+    /// It is also the limit for a connected server that has fallen behind.
+    /// While bytes wait to be sent, a server that neither takes nor sends any
+    /// for this long is disconnected. Taking them shows only in steps, of about
+    /// 1 MB on Linux. So on a link slower than `1 MB / connect_timeout`, 100 kB
+    /// a second with the default, a healthy server can look stopped. This needs
+    /// a backlog larger than the network's buffers, such as a clipboard text
+    /// of several megabytes. Raise the limit to send those over slow links.
     connect_timeout: Int,
   )
 }

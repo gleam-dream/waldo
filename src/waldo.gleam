@@ -138,6 +138,10 @@ pub fn with_timeout(desktop: Desktop, timeout: Int) -> Desktop {
 
 /// Logs out and closes the connection. Closing a closed connection does
 /// nothing.
+///
+/// What was sent before still goes out first. If the server has stopped
+/// reading, that can take longer than the operation timeout: `close` then
+/// returns, and the connection ends later by itself, within minutes.
 pub fn close(desktop: Desktop) -> Nil {
   let _ = call(desktop, session.Close)
   Nil
@@ -300,11 +304,16 @@ fn button_mask(button: Button) -> Int {
 
 /// Types `text` one character at a time. A line end (`"\n"`, `"\r\n"` or
 /// `"\r"`) presses Enter once and a tab presses Tab.
+///
+/// Control characters without a key, such as U+0001, return `CannotType`, and
+/// then nothing of the text is sent.
 pub fn type_text(desktop: Desktop, text: String) -> Result(Nil, Error) {
-  let steps =
-    key.text_keysyms(text)
-    |> list.flat_map(fn(keysym) { [KeyDown(keysym), KeyUp(keysym)] })
-  perform(desktop, steps)
+  use keys <- result.try(key.text(text) |> result.map_error(error.CannotType))
+  list.flat_map(keys, fn(key) {
+    let keysym = key.keysym(key)
+    [KeyDown(keysym), KeyUp(keysym)]
+  })
+  |> perform(desktop, _)
 }
 
 /// Presses and releases a chord such as `"ctrl+c"`, `"alt+tab"` or
@@ -391,26 +400,22 @@ fn call(
   desktop: Desktop,
   make: fn(Subject(Result(a, Error))) -> session.Message,
 ) -> Result(a, Error) {
-  let not_running = Error(error.Disconnected("the connection is not running"))
   case process.subject_owner(desktop.subject) {
-    Error(Nil) -> not_running
+    Error(Nil) -> Error(error.Disconnected("the connection is not running"))
     Ok(pid) -> {
       let reply = process.new_subject()
       let monitor = process.monitor(pid)
-      let result = case native.try_send(desktop.subject, make(reply)) {
-        Error(Nil) -> not_running
-        Ok(Nil) -> {
-          let selector =
-            process.new_selector()
-            |> process.select(reply)
-            |> process.select_specific_monitor(monitor, fn(_) {
-              Error(error.Disconnected("the connection is closed"))
-            })
-          case process.selector_receive(selector, desktop.timeout) {
-            Ok(result) -> result
-            Error(Nil) -> Error(error.Timeout)
-          }
-        }
+      // To the process monitored, so that its end is the call's end.
+      native.send_to(pid, desktop.subject, make(reply))
+      let selector =
+        process.new_selector()
+        |> process.select(reply)
+        |> process.select_specific_monitor(monitor, fn(_) {
+          Error(error.Disconnected("the connection is closed"))
+        })
+      let result = case process.selector_receive(selector, desktop.timeout) {
+        Ok(result) -> result
+        Error(Nil) -> Error(error.Timeout)
       }
       process.demonitor_process(monitor)
       result

@@ -24,4 +24,6 @@ pub type Error {
   ResizeRefused(reason: String)
   /// A key chord could not be parsed; nothing was sent.
   InvalidChord(reason: String)
+  /// The text holds a character that no key types; nothing was sent.
+  CannotType(character: String)
 }

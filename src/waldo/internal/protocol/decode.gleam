@@ -307,7 +307,7 @@ fn palette(
 /// `rows` rows of `tw` palette indices, each row padded to a whole byte.
 fn packed(
   data: BitArray,
-  lookup: fn(Int) -> BitArray,
+  lookup: fn(Int) -> Result(BitArray, Nil),
   bits: Int,
   tw: Int,
   rows: Int,
@@ -316,10 +316,11 @@ fn packed(
   let row_bytes = { tw * bits + 7 } / 8
   case rows, data {
     0, _ -> Parsed(bit_array.concat(list.reverse(acc)), data)
-    _, <<line:bytes-size(row_bytes), rest:bits>> -> {
-      let acc = unpack(line, bits, tw, lookup, acc)
-      packed(rest, lookup, bits, tw, rows - 1, acc)
-    }
+    _, <<line:bytes-size(row_bytes), rest:bits>> ->
+      case unpack(line, bits, tw, lookup, acc) {
+        Ok(acc) -> packed(rest, lookup, bits, tw, rows - 1, acc)
+        Error(Nil) -> Invalid(outside_palette)
+      }
     _, _ -> NeedMore
   }
 }
@@ -328,14 +329,17 @@ fn unpack(
   line: BitArray,
   bits: Int,
   remaining: Int,
-  lookup: fn(Int) -> BitArray,
+  lookup: fn(Int) -> Result(BitArray, Nil),
   acc: List(BitArray),
-) -> List(BitArray) {
+) -> Result(List(BitArray), Nil) {
   case remaining, line {
-    0, _ -> acc
+    0, _ -> Ok(acc)
     _, <<value:size(bits), rest:bits>> ->
-      unpack(rest, bits, remaining - 1, lookup, [lookup(value), ..acc])
-    _, _ -> acc
+      case lookup(value) {
+        Ok(colour) -> unpack(rest, bits, remaining - 1, lookup, [colour, ..acc])
+        Error(Nil) -> Error(Nil)
+      }
+    _, _ -> Ok(acc)
   }
 }
 
@@ -347,8 +351,8 @@ fn plain_rle(
   case remaining <= 0, data {
     True, _ -> Parsed(bit_array.concat(list.reverse(acc)), data)
     False, <<r, g, b, rest:bits>> -> {
-      use length, rest <- wire.then(run_length(rest, 1))
-      let run = native.repeat(<<r, g, b, 0>>, int.min(length, remaining))
+      use length, rest <- wire.then(run_length(rest, 1, remaining))
+      let run = native.repeat(<<r, g, b, 0>>, length)
       plain_rle(rest, remaining - length, [run, ..acc])
     }
     False, _ -> NeedMore
@@ -357,39 +361,43 @@ fn plain_rle(
 
 fn palette_rle(
   data: BitArray,
-  lookup: fn(Int) -> BitArray,
+  lookup: fn(Int) -> Result(BitArray, Nil),
   remaining: Int,
   acc: List(BitArray),
 ) -> Parse(BitArray) {
   case remaining <= 0, data {
     True, _ -> Parsed(bit_array.concat(list.reverse(acc)), data)
-    False, <<0:1, value:7, rest:bits>> ->
-      palette_rle(rest, lookup, remaining - 1, [lookup(value), ..acc])
-    False, <<1:1, value:7, rest:bits>> -> {
-      use length, rest <- wire.then(run_length(rest, 1))
-      let run = native.repeat(lookup(value), int.min(length, remaining))
-      palette_rle(rest, lookup, remaining - length, [run, ..acc])
-    }
+    False, <<repeated:1, value:7, rest:bits>> ->
+      case lookup(value), repeated {
+        Error(Nil), _ -> Invalid(outside_palette)
+        Ok(colour), 0 ->
+          palette_rle(rest, lookup, remaining - 1, [colour, ..acc])
+        Ok(colour), _ -> {
+          use length, rest <- wire.then(run_length(rest, 1, remaining))
+          let run = native.repeat(colour, length)
+          palette_rle(rest, lookup, remaining - length, [run, ..acc])
+        }
+      }
     False, _ -> NeedMore
   }
 }
 
 /// Run lengths are one plus the sum of bytes up to the first byte below 255.
-fn run_length(data: BitArray, total: Int) -> Parse(Int) {
+/// A run ends within the `room` left in its tile.
+fn run_length(data: BitArray, total: Int, room: Int) -> Parse(Int) {
   case data {
-    <<255, rest:bits>> -> run_length(rest, total + 255)
+    <<255, rest:bits>> -> run_length(rest, total + 255, room)
+    <<value, _:bits>> if total + value > room ->
+      Invalid("ZRLE run past the end of its tile")
     <<value, rest:bits>> -> Parsed(total + value, rest)
     _ -> NeedMore
   }
 }
 
-fn index(colours: List(BitArray)) -> fn(Int) -> BitArray {
+const outside_palette = "ZRLE palette index outside the palette"
+
+fn index(colours: List(BitArray)) -> fn(Int) -> Result(BitArray, Nil) {
   let table =
     list.index_map(colours, fn(colour, i) { #(i, colour) }) |> dict.from_list
-  fn(i) {
-    case dict.get(table, i) {
-      Ok(colour) -> colour
-      Error(Nil) -> <<0, 0, 0, 0>>
-    }
-  }
+  dict.get(table, _)
 }
