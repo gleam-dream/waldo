@@ -210,13 +210,8 @@ pub fn a_screenshot_after_the_desktop_grew_shows_all_of_it_test() {
         Await(scripted.incremental_request),
         Await(wire.set_desktop_size(8, 8, [wire.Screen(7, 0, 0, 8, 8, 9)])),
         Await(scripted.full_request),
+        Send(scripted.update([scripted.desktop_size(1, 0, 8, 8)])),
         // The area that was asked for, before the desktop grew.
-        Send(
-          scripted.update([
-            scripted.desktop_size(1, 0, 8, 8),
-            scripted.square(4, old),
-          ]),
-        ),
         Send(scripted.update([scripted.square(4, old)])),
         Await(whole),
         Send(scripted.update([scripted.square(8, old)])),
