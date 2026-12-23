@@ -32,6 +32,7 @@
     rgb_to_rgbx/1,
     latin1_to_string/1,
     monotonic_ms/0,
+    has_message/2,
     send_to_name/2,
     send_named/3
 ]).
@@ -239,6 +240,19 @@ send_to_name(Name, Message) ->
 send_named(Pid, Name, Message) ->
     Pid ! {Name, Message},
     nil.
+
+%% A gleam_erlang subject receives {Tag, Message}; the tag of a named one is
+%% its name.
+has_message(Subject, Check) ->
+    Tag = case Subject of
+        {named_subject, Name} -> Name;
+        {subject, _, Reference} -> Reference
+    end,
+    {messages, Messages} = process_info(self(), messages),
+    lists:any(fun
+        ({T, Message}) when T =:= Tag -> Check(Message);
+        (_) -> false
+    end, Messages).
 
 result(ok) -> {ok, nil};
 result({error, Reason}) -> {error, reason(Reason)}.

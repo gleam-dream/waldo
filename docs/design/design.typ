@@ -270,10 +270,13 @@
           unanswered.],
         [A send waits until the server has taken the earlier bytes, and reads
           what comes meanwhile, up to 64 MB, to be handled after the wait.
-          When no byte is seen to move either way for as long as the connect
+          Joining the parts then takes as much again, so a connection can hold
+          about 128 MB for a moment. When no byte is seen to move either way for as long as the connect
           timeout, the session ends as a drop. Bytes taken show only in steps,
           of about 1 MB on Linux, so a slow but healthy reader, below about
           100 kB a second with the default limit, can be dropped too.],
+        [Once a close has been asked for or the owner has exited, only bytes the
+          server takes prolong such a wait, never what it sends.],
         [On a drop every waiting caller is answered before the session state
           is discarded.],
         [A subscriber is forgotten when its process exits; a process that

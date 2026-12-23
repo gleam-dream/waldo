@@ -136,9 +136,10 @@ pub fn with_timeout(desktop: Desktop, timeout: Int) -> Desktop {
 /// Logs out and closes the connection. Closing a closed connection does
 /// nothing.
 ///
-/// What was sent before still goes out first. If the server has stopped
-/// reading, that can take longer than the operation timeout: `close` then
-/// returns, and the connection ends later by itself, within minutes.
+/// What was sent before still goes out first. If the server reads slowly or
+/// has stopped reading, that can take longer than the operation timeout:
+/// `close` then returns, and the connection ends later by itself, within
+/// minutes, whatever the server sends meanwhile.
 pub fn close(desktop: Desktop) -> Nil {
   let _ = call(desktop, session.Close)
   Nil
@@ -180,6 +181,10 @@ pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
 /// use _ <- result.try(waldo.wait_until_still(desktop, 300, 5000))
 /// waldo.screenshot(desktop)
 /// ```
+///
+/// While the server still owes the picture of a screenshot whose caller has
+/// stopped waiting, for up to five seconds, the screen does not count as still,
+/// so a short `within` can end in `KeptChanging`.
 ///
 /// The server reports only changes, so a still screen costs no traffic.
 /// Waits longer than the handle's timeout are allowed: this call waits
