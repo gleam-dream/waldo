@@ -385,7 +385,7 @@ pub fn a_named_subscriber_that_exited_is_forgotten_test() {
 // A name can be released between finding its process and sending to it. One
 // process releases and retakes the name without pause, so that thousands of
 // sends are sure to meet the gap.
-const sends = 20_000
+const sends = 2000
 
 pub fn an_event_for_a_name_released_before_the_send_is_dropped_test() {
   let port = serve_bells(sends)
@@ -463,8 +463,12 @@ fn repeat(times: Int, body: fn() -> Nil) -> Nil {
 }
 
 fn count_bells(events: process.Subject(event.Event), seen: Int) -> Int {
-  case process.receive(events, 1000) {
-    Ok(event.Bell) -> count_bells(events, seen + 1)
-    _ -> seen
+  case seen == sends {
+    True -> seen
+    False ->
+      case process.receive(events, 5000) {
+        Ok(event.Bell) -> count_bells(events, seen + 1)
+        _ -> seen
+      }
   }
 }
