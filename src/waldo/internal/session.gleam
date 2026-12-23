@@ -168,6 +168,12 @@ type State {
   )
 }
 
+/// Why a session ended, with the state it had by then: who still waits, and
+/// what a supervised connection keeps.
+type Ended {
+  Ended(state: State, reason: Error)
+}
+
 type Actor {
   Live(State)
   /// A supervised connection between a drop and the next login.
@@ -314,7 +320,7 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
       keep(state)
     }
     Resize(width, height, reply), Live(state) ->
-      settle(begin_resize(state, width, height, reply), state)
+      settle(begin_resize(state, width, height, reply))
     AwaitStill(quiet, within, reply), Live(state) ->
       await_still(state, quiet, within, reply)
     CheckStill, Live(state) -> keep(check_still(state))
@@ -325,9 +331,9 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
           // Incremental: a full request would make TigerVNC answer with
           // the desktop size again, while the screen it already marked as
           // changed arrives for an incremental one.
-          transmit(state, update_request(state, incremental: True))
-          |> result.replace(State(..state, retry_at_once: True))
-          |> settle(state)
+          State(..state, retry_at_once: True)
+          |> transmit(update_request(state, incremental: True))
+          |> settle
       }
     Reconnect, Live(state) -> keep(state)
     Close(reply), Live(state) -> {
@@ -399,14 +405,10 @@ fn keep(state: State) -> actor.Next(Actor, Message) {
   actor.continue(Live(state))
 }
 
-/// Goes on with the new state, or ends the session `state` had.
-fn settle(
-  result: Result(State, Error),
-  state: State,
-) -> actor.Next(Actor, Message) {
+fn settle(result: Result(State, Ended)) -> actor.Next(Actor, Message) {
   case result {
     Ok(state) -> keep(state)
-    Error(error) -> fail(state, error)
+    Error(ended) -> end(ended)
   }
 }
 
@@ -469,18 +471,18 @@ fn from_socket(
   case event {
     native.SocketData(data) -> {
       let state = State(..state, buffer: bit_array.append(state.buffer, data))
-      case advance(state) {
-        Error(error) -> fail(state, error)
-        Ok(state) ->
-          native.activate(state.socket)
-          |> result.map_error(error.Disconnected)
-          |> result.replace(state)
-          |> settle(state)
-      }
+      settle({
+        use state <- result.try(advance(state))
+        native.activate(state.socket)
+        |> result.replace(state)
+        |> result.map_error(fn(reason) {
+          Ended(state, error.Disconnected(reason))
+        })
+      })
     }
     native.SocketClosed ->
-      fail(state, error.Disconnected("the server closed the connection"))
-    native.SocketFailed(reason) -> fail(state, error.Disconnected(reason))
+      end(Ended(state, error.Disconnected("the server closed the connection")))
+    native.SocketFailed(reason) -> end(Ended(state, error.Disconnected(reason)))
     native.Unrecognised -> keep(state)
   }
 }
@@ -491,14 +493,7 @@ fn take_capture(
 ) -> actor.Next(Actor, Message) {
   case state.request {
     Some(_) -> keep(State(..state, queued: [reply, ..state.queued]))
-    None ->
-      case request_screen(state, [reply]) {
-        Ok(state) -> keep(state)
-        Error(error) -> {
-          process.send(reply, Error(error))
-          fail(state, error)
-        }
-      }
+    None -> settle(request_screen(state, [reply]))
   }
 }
 
@@ -507,7 +502,7 @@ fn take_capture(
 fn request_screen(
   state: State,
   captures: List(Subject(Result(Capture, Error))),
-) -> Result(State, Error) {
+) -> Result(State, Ended) {
   // An update under way: being read, or its first bytes (message type 0)
   // buffered. A partial clipboard or bell message is not.
   let by = case state.watch_pending, state.phase, state.buffer {
@@ -516,8 +511,8 @@ fn request_screen(
       WholeScreenAfterThisUpdate
     True, Idle, _ -> WholeScreen
   }
-  transmit(state, update_request(state, incremental: False))
-  |> result.replace(State(..state, request: Some(Request(captures, by))))
+  State(..state, request: Some(Request(captures, by)))
+  |> transmit(update_request(state, incremental: False))
 }
 
 fn await_still(
@@ -535,13 +530,16 @@ fn await_still(
       deadline: now + int.max(within, 0),
     )
   let state = check_still(State(..state, watchers: [watcher, ..state.watchers]))
-  settle(watch(state), state)
+  settle(watch(state))
 }
 
 // --- Writing ---------------------------------------------------------------
 
-fn transmit(state: State, bytes: BitArray) -> Result(Nil, Error) {
-  native.send(state.socket, bytes) |> result.map_error(error.Disconnected)
+fn transmit(state: State, bytes: BitArray) -> Result(State, Ended) {
+  case native.send(state.socket, bytes) {
+    Ok(Nil) -> Ok(state)
+    Error(reason) -> Error(Ended(state, error.Disconnected(reason)))
+  }
 }
 
 fn write(
@@ -550,8 +548,11 @@ fn write(
   reply: Subject(Result(Nil, Error)),
 ) -> actor.Next(Actor, Message) {
   let sent = transmit(state, bytes)
-  process.send(reply, sent)
-  settle(result.replace(sent, state), state)
+  process.send(reply, case sent {
+    Ok(_) -> Ok(Nil)
+    Error(ended) -> Error(ended.reason)
+  })
+  settle(sent)
 }
 
 fn encode_steps(state: State, steps: List(Step)) -> #(State, BitArray) {
@@ -606,7 +607,7 @@ fn begin_resize(
   width: Int,
   height: Int,
   reply: Subject(Result(Nil, Error)),
-) -> Result(State, Error) {
+) -> Result(State, Ended) {
   case state.resizing, state.ready, state.screens {
     Deferred(..), _, _ | Requested(_), _, _ -> {
       process.send(reply, Error(error.ResizeRefused("a resize is in progress")))
@@ -623,22 +624,15 @@ fn begin_resize(
         [first, ..] -> [wire.Screen(..first, x: 0, y: 0, w: width, h: height)]
         [] -> [wire.Screen(id: 0, x: 0, y: 0, w: width, h: height, flags: 0)]
       }
-      let asked = case
-        transmit(state, wire.set_desktop_size(width, height, screens)),
-        state.request
-      {
-        Error(error), _ -> Error(error)
-        Ok(Nil), Some(_) -> Ok(state)
+      use state <- result.try(
+        State(..state, resizing: Requested(reply))
+        |> transmit(wire.set_desktop_size(width, height, screens)),
+      )
+      case state.request {
+        Some(_) -> Ok(state)
         // The server answers inside a framebuffer update, so one must be
         // asked for; a full one, since the whole screen changes.
-        Ok(Nil), None -> request_screen(state, [])
-      }
-      case asked {
-        Ok(state) -> Ok(State(..state, resizing: Requested(reply)))
-        Error(error) -> {
-          process.send(reply, Error(error))
-          Error(error)
-        }
+        None -> request_screen(state, [])
       }
     }
   }
@@ -647,12 +641,12 @@ fn begin_resize(
 // --- Reading ---------------------------------------------------------------
 
 /// Consumes every complete message in the buffer.
-fn advance(state: State) -> Result(State, Error) {
+fn advance(state: State) -> Result(State, Ended) {
   case state.phase {
     Idle ->
       case wire.server_message(state.buffer) {
         NeedMore -> Ok(state)
-        Invalid(reason) -> Error(error.ProtocolViolation(reason))
+        Invalid(reason) -> Error(Ended(state, error.ProtocolViolation(reason)))
         Parsed(message, rest) -> {
           let state = State(..state, buffer: rest)
           case message {
@@ -674,10 +668,10 @@ fn advance(state: State) -> Result(State, Error) {
     InUpdate(remaining) ->
       case wire.rectangle_header(state.buffer) {
         NeedMore -> Ok(state)
-        Invalid(reason) -> Error(error.ProtocolViolation(reason))
+        Invalid(reason) -> Error(Ended(state, error.ProtocolViolation(reason)))
         Parsed(header, body) ->
           case rectangle(state, header, body) {
-            Error(error) -> Error(error)
+            Error(error) -> Error(Ended(state, error))
             Ok(None) -> Ok(state)
             Ok(Some(#(state, rest, done))) -> {
               let state = case header.encoding >= 0 {
@@ -844,7 +838,7 @@ fn resize_status(status: Int) -> String {
 /// asking again.
 const retry_after = 100
 
-fn finish_update(state: State) -> Result(State, Error) {
+fn finish_update(state: State) -> Result(State, Ended) {
   let whole =
     framebuffer.width(state.framebuffer) * framebuffer.height(state.framebuffer)
   let #(serves, request) = case state.request {
@@ -884,11 +878,11 @@ fn finish_update(state: State) -> Result(State, Error) {
 
 /// Keeps one incremental request outstanding while anyone waits for a
 /// still screen and no other request is.
-fn watch(state: State) -> Result(State, Error) {
+fn watch(state: State) -> Result(State, Ended) {
   case state.watchers, state.request, state.watch_pending {
     [_, ..], None, False ->
-      transmit(state, update_request(state, incremental: True))
-      |> result.replace(State(..state, watch_pending: True))
+      State(..state, watch_pending: True)
+      |> transmit(update_request(state, incremental: True))
     _, _, _ -> Ok(state)
   }
 }
@@ -952,16 +946,14 @@ pub fn still_verdict(
   }
 }
 
-fn finish_pixel_less_update(state: State) -> Result(State, Error) {
+fn finish_pixel_less_update(state: State) -> Result(State, Ended) {
   // Some servers follow a size-only update with the pixels for the same
   // request (x11vnc); others wait for another request (TigerVNC).
   case state.request, state.retry_at_once {
     // An update no capture waits for, such as one answering a still-screen
     // wait: nothing to retry.
     None, _ -> Ok(state)
-    Some(_), True ->
-      transmit(state, update_request(state, incremental: True))
-      |> result.replace(state)
+    Some(_), True -> transmit(state, update_request(state, incremental: True))
     Some(_), False -> {
       process.send_after(state.shared.self, retry_after, Retry(state.updates))
       Ok(state)
@@ -969,7 +961,7 @@ fn finish_pixel_less_update(state: State) -> Result(State, Error) {
   }
 }
 
-fn finish_painted_update(state: State) -> Result(State, Error) {
+fn finish_painted_update(state: State) -> Result(State, Ended) {
   let capture =
     Capture(
       width: framebuffer.width(state.framebuffer),
@@ -1003,7 +995,8 @@ fn captures(state: State) -> List(Subject(Result(Capture, Error))) {
 
 // --- Ending ----------------------------------------------------------------
 
-fn fail(state: State, reason: Error) -> actor.Next(Actor, Message) {
+fn end(ended: Ended) -> actor.Next(Actor, Message) {
+  let Ended(state, reason) = ended
   shutdown(state, reason)
   case state.shared.mode {
     Owned(..) -> actor.stop()
