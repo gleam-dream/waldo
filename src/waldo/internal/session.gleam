@@ -65,8 +65,9 @@ pub type Step {
 /// disconnects and reconnects with capped exponential backoff, so that an
 /// outage never exhausts its supervisor's restart intensity.
 pub type Mode {
-  Owned(owner: Pid)
-  Supervised
+  /// A failed first login is also sent to `failures` with its type.
+  Owned(owner: Pid, failures: Subject(Error))
+  Supervised(name: process.Name(Message))
 }
 
 /// One caller waiting for a still screen. Times are monotonic milliseconds.
@@ -166,22 +167,19 @@ type Dormant {
   )
 }
 
-/// Starts the actor; it connects and logs in before `start` returns. On an
-/// owned start, a login failure is also sent to `failures` with its type.
+/// Starts the actor; it connects and logs in before `start` returns.
 pub fn start(
   config: Config,
   mode: Mode,
-  name: Option(process.Name(Message)),
-  failures: Option(Subject(Error)),
 ) -> Result(actor.Started(Subject(Message)), actor.StartError) {
   let builder =
     actor.new_with_initialiser(config.connect_timeout + 1000, fn(self) {
-      initialise(self, config, mode, failures)
+      initialise(self, config, mode)
     })
     |> actor.on_message(handle)
-  case name {
-    Some(name) -> actor.named(builder, name)
-    None -> builder
+  case mode {
+    Supervised(name) -> actor.named(builder, name)
+    Owned(..) -> builder
   }
   |> actor.start
 }
@@ -190,7 +188,6 @@ fn initialise(
   self: Subject(Message),
   config: Config,
   mode: Mode,
-  failures: Option(Subject(Error)),
 ) -> Result(actor.Initialised(Actor, Message, Subject(Message)), String) {
   let selector =
     process.new_selector()
@@ -204,19 +201,16 @@ fn initialise(
     |> Ok
   }
   case login(self, config, mode, None, []), mode {
-    Ok(state), Owned(owner) -> {
+    Ok(state), Owned(owner:, ..) -> {
       process.monitor(owner)
       ready(Live(state))
     }
-    Ok(state), Supervised -> ready(Live(state))
-    Error(error), Owned(_) -> {
-      case failures {
-        Some(failures) -> process.send(failures, error)
-        None -> Nil
-      }
+    Ok(state), Supervised(_) -> ready(Live(state))
+    Error(error), Owned(failures:, ..) -> {
+      process.send(failures, error)
       Error(describe_error(error))
     }
-    Error(error), Supervised ->
+    Error(error), Supervised(_) ->
       ready(Waiting(wait(Dormant(self, mode, config, None, [], 0, error))))
   }
 }
@@ -442,7 +436,7 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
 
     ProcessDown(process.ProcessDown(monitor:, pid:, ..)) ->
       case state.mode {
-        Owned(owner) if owner == pid -> {
+        Owned(owner:, ..) if owner == pid -> {
           shutdown(state, error.Disconnected("the owning process exited"))
           actor.stop()
         }
@@ -1059,8 +1053,8 @@ fn finish_painted_update(state: State) -> Result(State, Error) {
 fn fail(state: State, reason: Error) -> actor.Next(Actor, Message) {
   shutdown(state, reason)
   case state.mode {
-    Owned(_) -> actor.stop()
-    Supervised ->
+    Owned(..) -> actor.stop()
+    Supervised(_) ->
       actor.continue(
         Waiting(
           wait(Dormant(
