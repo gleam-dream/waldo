@@ -1,4 +1,5 @@
-//// Keys, and their X11 keysyms as RFB sends them.
+//// Keys, and their X11 keysyms as RFB sends them. `character` and `function`
+//// make the keys that only exist for some values.
 
 import gleam/int
 import gleam/list
@@ -6,9 +7,6 @@ import gleam/result
 import gleam/string
 
 pub type Key {
-  /// A character as typed, such as `"a"`, `"A"`, `"é"` or `"€"`. Servers
-  /// apply Shift themselves for upper-case letters and symbols.
-  Character(String)
   Enter
   Tab
   Escape
@@ -24,8 +22,6 @@ pub type Key {
   Down
   Left
   Right
-  /// Function key F1 to F35.
-  F(Int)
   Shift
   Control
   Alt
@@ -35,14 +31,32 @@ pub type Key {
   CapsLock
   PrintScreen
   Menu
-  /// Any X11 keysym, for keys this type does not name.
+  /// Any X11 keysym, for keys this type does not name. `character` and
+  /// `function` give it.
   Keysym(Int)
+}
+
+/// The key of one character as typed, such as `"a"`, `"A"`, `"é"` or `"€"`.
+/// Servers apply Shift themselves for upper-case letters and symbols. An error
+/// unless `text` is exactly one code point.
+pub fn character(text: String) -> Result(Key, Nil) {
+  case string.to_utf_codepoints(text) {
+    [_] -> Ok(Keysym(character_keysym(text)))
+    _ -> Error(Nil)
+  }
+}
+
+/// Function key F1 to F35; an error for any other number.
+pub fn function(number: Int) -> Result(Key, Nil) {
+  case number >= 1 && number <= 35 {
+    True -> Ok(Keysym(0xffbe + number - 1))
+    False -> Error(Nil)
+  }
 }
 
 /// The X11 keysym RFB sends for `key`.
 pub fn keysym(key: Key) -> Int {
   case key {
-    Character(text) -> character_keysym(text)
     Enter -> 0xff0d
     Tab -> 0xff09
     Escape -> 0xff1b
@@ -58,7 +72,6 @@ pub fn keysym(key: Key) -> Int {
     Up -> 0xff52
     Right -> 0xff53
     Down -> 0xff54
-    F(n) -> 0xffbe + int.clamp(n, 1, 35) - 1
     Shift -> 0xffe1
     Control -> 0xffe3
     Alt -> 0xffe9
@@ -96,9 +109,11 @@ pub fn character_keysym(text: String) -> Int {
 pub fn parse(chord: String) -> Result(List(Key), String) {
   case string.trim(chord) {
     "" -> Error("empty key chord")
-    "+" -> Ok([Character("+")])
     trimmed ->
-      string.split(trimmed, "+")
+      case trimmed {
+        "+" -> ["plus"]
+        _ -> string.split(trimmed, "+")
+      }
       |> list.try_map(fn(part) {
         named(part) |> result.replace_error("unknown key " <> part)
       })
@@ -130,20 +145,12 @@ fn named(name: String) -> Result(Key, Nil) {
     "capslock" -> Ok(CapsLock)
     "printscreen" | "print" -> Ok(PrintScreen)
     "menu" -> Ok(Menu)
-    "plus" -> Ok(Character("+"))
+    "plus" -> character("+")
     "f" <> number ->
-      case int.parse(number) {
-        Ok(n) if n >= 1 && n <= 35 -> Ok(F(n))
-        _ -> single(string.trim(name))
-      }
-    _ -> single(string.trim(name))
-  }
-}
-
-fn single(name: String) -> Result(Key, Nil) {
-  case string.length(name) {
-    1 -> Ok(Character(name))
-    _ -> Error(Nil)
+      int.parse(number)
+      |> result.try(function)
+      |> result.lazy_or(fn() { character(string.trim(name)) })
+    _ -> character(string.trim(name))
   }
 }
 

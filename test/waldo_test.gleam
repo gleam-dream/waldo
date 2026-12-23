@@ -258,23 +258,28 @@ pub fn character_keysyms_test() {
 
 pub fn parse_chords_test() {
   assert key.parse("ctrl+shift+t")
-    == Ok([key.Control, key.Shift, key.Character("t")])
-  assert key.parse("Cmd+C") == Ok([key.Super, key.Character("C")])
-  assert key.parse("alt+F4") == Ok([key.Alt, key.F(4)])
-  assert key.parse("ctrl+plus") == Ok([key.Control, key.Character("+")])
-  assert key.parse("+") == Ok([key.Character("+")])
-  assert key.parse("f") == Ok([key.Character("f")])
+    == Ok([key.Control, key.Shift, key.Keysym(0x74)])
+  assert key.parse("Cmd+C") == Ok([key.Super, key.Keysym(0x43)])
+  assert key.parse("alt+F4") == Ok([key.Alt, key.Keysym(0xffc1)])
+  assert key.parse("ctrl+plus") == Ok([key.Control, key.Keysym(0x2b)])
+  assert key.parse("+") == Ok([key.Keysym(0x2b)])
+  assert key.parse("f") == Ok([key.Keysym(0x66)])
   let assert Error(_) = key.parse("ctrl+banana")
 }
 
-pub fn function_keysyms_test() {
-  assert key.keysym(key.F(1)) == 0xffbe
-  assert key.keysym(key.F(12)) == 0xffc9
+pub fn a_function_key_exists_from_1_to_35_test() {
+  assert key.function(1) == Ok(key.Keysym(0xffbe))
+  assert key.function(12) == Ok(key.Keysym(0xffc9))
+  assert key.function(35) == Ok(key.Keysym(0xffe0))
+  assert key.function(0) == Error(Nil)
+  assert key.function(36) == Error(Nil)
 }
 
-pub fn a_key_that_does_not_exist_is_no_other_key_test() {
-  assert key.keysym(key.F(40)) != key.keysym(key.F(35))
-  assert key.keysym(key.Character("ab")) != key.keysym(key.Character("a"))
+pub fn a_character_key_is_one_character_test() {
+  assert key.character("é") == Ok(key.Keysym(0xe9))
+  assert key.character("\n") == Ok(key.Keysym(key.keysym(key.Enter)))
+  assert key.character("") == Error(Nil)
+  assert key.character("ab") == Error(Nil)
 }
 
 // --- Security choice -------------------------------------------------------
