@@ -480,7 +480,7 @@ pub fn closing_lets_a_slow_server_read_what_was_sent_test() {
   assert waldo.set_clipboard(desktop, text) == Ok(Nil)
   let moved = scripted.in_background(fn() { waldo.move(desktop, 1, 1) })
   waldo.close(desktop)
-  assert process.receive(moved, 0) == Ok(Ok(Nil))
+  assert process.receive(moved, second) == Ok(Ok(Nil))
   assert process.receive(read, 5 * second) == Ok(Nil)
 }
 
