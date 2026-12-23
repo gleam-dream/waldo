@@ -540,35 +540,61 @@ fn await_still(
 /// Sends `bytes` once the server has taken what was sent before, so that the
 /// send itself never blocks.
 fn transmit(state: State, bytes: BitArray) -> Result(Nil, Error) {
-  let limit = state.shared.config.connect_timeout
-  let unsent = native.unsent(state.socket)
-  wait_for_server(state.socket, unsent, native.monotonic_ms(), limit)
-  |> result.try(fn(_) { native.send(state.socket, bytes) })
+  let socket = state.socket
+  case native.unsent(socket) {
+    0 -> Ok(Nil)
+    unsent -> {
+      let limit = state.shared.config.connect_timeout
+      let read = native.pause(socket)
+      let read = #([read], bit_array.byte_size(read))
+      wait_for_server(socket, unsent, read, native.monotonic_ms(), limit)
+    }
+  }
+  |> result.try(fn(_) { native.send(socket, bytes) })
   |> result.map_error(error.Disconnected)
 }
 
-/// A server that keeps taking bytes is slow, however long it needs. One that
-/// has taken none since `since`, for `limit` milliseconds, is gone.
+/// The most the connection reads ahead while it waits, in bytes. Whole raw
+/// screens of 5120 by 2880 pixels fit.
+const most_read_ahead = 64_000_000
+
+/// Waits until the server has taken all that was sent before. Bytes that
+/// come from it show that it is alive as well as bytes that it takes, and it
+/// may have to write before it can read. So what comes is read, and handled
+/// after the wait. A server is gone once no byte has moved since `since`, for
+/// `limit` milliseconds.
 fn wait_for_server(
   socket: native.Socket,
   unsent: Int,
+  read: #(List(BitArray), Int),
   since: Int,
   limit: Int,
 ) -> Result(Nil, String) {
+  let #(chunks, size) = read
+  let came = case size < most_read_ahead {
+    True -> native.read(socket, 10)
+    False -> {
+      process.sleep(10)
+      Error(native.TimedOut)
+    }
+  }
+  use data <- result.try(case came {
+    Ok(data) -> Ok(data)
+    Error(native.TimedOut) -> Ok(<<>>)
+    Error(native.Closed) -> Error("closed")
+    Error(native.Failed(reason)) -> Error(reason)
+  })
+  let read = #([data, ..chunks], size + bit_array.byte_size(data))
   let now = native.monotonic_ms()
-  case unsent {
-    0 -> Ok(Nil)
+  case native.unsent(socket) {
+    0 -> native.resume(socket, bit_array.concat(list.reverse(read.0)))
+    left if left != unsent || data != <<>> ->
+      wait_for_server(socket, left, read, now, limit)
     _ if now - since >= limit -> {
       native.discard(socket)
       Error("the server stopped reading")
     }
-    _ -> {
-      process.sleep(10)
-      case native.unsent(socket) {
-        left if left == unsent -> wait_for_server(socket, left, since, limit)
-        left -> wait_for_server(socket, left, now, limit)
-      }
-    }
+    _ -> wait_for_server(socket, unsent, #(chunks, size), since, limit)
   }
 }
 

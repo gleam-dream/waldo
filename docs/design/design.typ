@@ -251,9 +251,12 @@
           began after the capture asked serves it.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
-        [A send waits while the server still takes earlier bytes, however
-          slowly. A server that takes none for as long as the connect timeout
-          ends the session as a drop.],
+        [A send waits until the server has taken the earlier bytes, and reads
+          what comes meanwhile, up to 64 MB, to be handled after the wait.
+          When no byte is seen to move either way for as long as the connect
+          timeout, the session ends as a drop. Bytes taken show only in steps
+          of up to about 1 MB, so a slow but healthy reader, below about
+          100 kB a second with the default limit, can be dropped too.],
         [On a drop every waiting caller is answered before the session state
           is discarded.],
         [A subscriber is forgotten when its process exits; a process that

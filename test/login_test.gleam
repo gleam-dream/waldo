@@ -330,7 +330,7 @@ pub fn a_tls_server_that_reads_slowly_stays_connected_test() {
 fn a_server_that_writes_first(
   tls: Bool,
   steps: List(Step),
-) -> #(waldo.Desktop, Result(Nil, error.Error)) {
+) -> #(waldo.Desktop, process.Subject(event.Event), Result(Nil, error.Error)) {
   let text = string.repeat("x", 12_000_000)
   let assert <<first:bytes-size(1), rest:bits>> = wire.client_cut_text(text)
   let desktop =
@@ -343,8 +343,10 @@ fn a_server_that_writes_first(
         [Send(server_text("done"))],
       ]),
     )
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
   let assert Ok(Nil) = waldo.set_clipboard(desktop, text)
-  #(desktop, waldo.move(desktop, 1, 1))
+  #(desktop, events, waldo.move(desktop, 1, 1))
 }
 
 fn server_text(text: String) -> BitArray {
@@ -359,22 +361,15 @@ fn megabytes(size: Int) -> List(Step) {
 }
 
 fn a_server_that_writes_much(tls: Bool) -> Nil {
-  let #(desktop, moved) = a_server_that_writes_first(tls, megabytes(30))
+  let #(desktop, events, moved) = a_server_that_writes_first(tls, megabytes(30))
   assert moved == Ok(Nil)
   // What came during the wait is handled, and what comes later follows it.
-  let events = process.new_subject()
-  let assert Ok(Nil) = waldo.subscribe(desktop, events)
-  assert last_text(events) == "done"
-  waldo.close(desktop)
-}
-
-fn last_text(events: process.Subject(event.Event)) -> String {
   let assert Ok(event.ClipboardChanged(text)) =
     process.receive(events, 3 * second)
-  case text {
-    "done" -> text
-    _ -> last_text(events)
-  }
+  assert string.length(text) == 30_000_000
+  assert process.receive(events, 3 * second)
+    == Ok(event.ClipboardChanged("done"))
+  waldo.close(desktop)
 }
 
 pub fn a_server_that_writes_much_before_it_reads_test() {
@@ -389,13 +384,25 @@ pub fn a_tls_server_that_writes_much_before_it_reads_test() {
 pub fn a_server_that_writes_now_and_then_test() {
   let ring = [Send(<<2>>), Sleep(400)]
   let steps = list.flatten(list.repeat(ring, 6))
-  let #(desktop, moved) = a_server_that_writes_first(False, steps)
+  let #(desktop, _, moved) = a_server_that_writes_first(False, steps)
   assert moved == Ok(Nil)
   waldo.close(desktop)
 }
 
 /// The connection keeps only so much for later.
 pub fn a_server_that_writes_too_much_before_it_reads_test() {
-  let #(_, moved) = a_server_that_writes_first(False, megabytes(100))
+  let #(_, _, moved) = a_server_that_writes_first(False, megabytes(100))
   assert moved == Error(error.Disconnected("the server stopped reading"))
+}
+
+/// What was read ahead can still wait to be handled when more arrives.
+pub fn a_pause_keeps_the_order_of_what_came_test() {
+  let port = scripted.serve([[Send(<<"b":utf8>>), Sleep(second)]])
+  let assert Ok(socket) = native.connect("127.0.0.1", port, second)
+  assert native.resume(socket, <<"a":utf8>>) == Ok(Nil)
+  assert native.activate(socket) == Ok(Nil)
+  process.sleep(200)
+  assert native.pause(socket) == <<"ab":utf8>>
+  assert native.read(socket, 10) == Error(native.TimedOut)
+  native.close(socket)
 }

@@ -10,6 +10,9 @@
     unsent/1,
     discard/1,
     recv/3,
+    pause/1,
+    read/2,
+    resume/2,
     activate/1,
     close/1,
     upgrade_tls/4,
@@ -75,6 +78,36 @@ recv({tcp, S}, Length, Timeout) ->
     received(gen_tcp:recv(S, Length, Timeout));
 recv({tls, S}, Length, Timeout) ->
     received(ssl:recv(S, Length, Timeout)).
+
+%% Stops the socket's messages and returns the data of those already here.
+pause(Socket) ->
+    _ = case Socket of
+        {tcp, S} -> inet:setopts(S, [{active, false}]);
+        {tls, S} -> ssl:setopts(S, [{active, false}])
+    end,
+    iolist_to_binary(queued_data()).
+
+queued_data() ->
+    receive
+        {tcp, _, Data} -> [Data | queued_data()];
+        {ssl, _, Data} -> [Data | queued_data()]
+    after 0 -> []
+    end.
+
+%% Whatever a paused socket has, or the first bytes within Timeout.
+read({tcp, S}, Timeout) -> received(gen_tcp:recv(S, 0, Timeout));
+read({tls, S}, Timeout) -> received(ssl:recv(S, 0, Timeout)).
+
+%% Hands Data, read while paused, to the calling process as the socket's next
+%% message. The socket is activated again when that message is handled.
+resume(Socket, <<>>) ->
+    activate(Socket);
+resume({tcp, S}, Data) ->
+    self() ! {tcp, S, Data},
+    {ok, nil};
+resume({tls, S}, Data) ->
+    self() ! {ssl, S, Data},
+    {ok, nil}.
 
 activate({tcp, S}) -> result(inet:setopts(S, [{active, once}]));
 activate({tls, S}) -> result(ssl:setopts(S, [{active, once}])).
