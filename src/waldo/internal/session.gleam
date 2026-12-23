@@ -85,21 +85,22 @@ type Phase {
   InUpdate(remaining: Int)
 }
 
-/// What answers the captures of a request. An update answering an older
-/// still-screen request may arrive first and predate their input, so captures
-/// asked for while one is outstanding wait for an update that paints the
-/// whole screen, as the answer to their full request does.
-type AnsweredBy {
-  AnyUpdate
-  WholeScreen
-  /// The update being read had begun before the captures asked, so it never
-  /// answers them.
-  WholeScreenAfterThisUpdate
-}
-
-/// An outstanding full request; the first one and a resize's have no captures.
+/// The outstanding request for the whole screen; the first one and a resize's
+/// have no captures. It is answered once as many pixels as the screen has
+/// were painted after it was sent. Less can be the answer to an older
+/// incremental request, which may predate the captures' input.
 type Request {
-  Request(captures: List(Subject(Result(Capture, Error))), by: AnsweredBy)
+  Request(
+    captures: List(Subject(Result(Capture, Error))),
+    /// The size asked for. The screen may change size meanwhile.
+    width: Int,
+    height: Int,
+    /// The first update that can answer: one under way when the request was
+    /// sent does not count.
+    first: Int,
+    /// Pixels still to be painted.
+    missing: Int,
+  )
 }
 
 type Resizing {
@@ -147,8 +148,6 @@ type State {
     /// When the last rectangle with pixels was applied, whether or not its
     /// update has ended.
     last_paint: Int,
-    /// Pixels painted by the update being read.
-    painted_area: Int,
     watchers: List(Watcher),
     /// The one pending `CheckStill`, due when the next watcher is.
     still_check: Option(process.Timer),
@@ -156,7 +155,7 @@ type State {
     /// requests with only size or name changes; those do not satisfy a
     /// capture.
     painted: Bool,
-    /// Updates read so far, to tell whether a retry is still needed.
+    /// Updates read so far, which numbers the one being read.
     updates: Int,
     /// Whether this server sends pixels only on a further request after a
     /// size-only update; learnt from the first retry it needed.
@@ -248,10 +247,9 @@ fn login(shared: Shared) -> Result(State, Error) {
           y: 0,
           screens: None,
           ready: False,
-          request: Some(Request([], AnyUpdate)),
+          request: None,
           watch_pending: False,
           last_paint: native.monotonic_ms(),
-          painted_area: 0,
           watchers: [],
           still_check: None,
           painted: False,
@@ -261,15 +259,21 @@ fn login(shared: Shared) -> Result(State, Error) {
           resizing: NotResizing,
         )
       let started =
-        native.send(state.socket, update_request(state, incremental: False))
-        |> result.try(fn(_) { native.activate(state.socket) })
+        request_screen(state, [])
+        |> result.try(fn(state) {
+          native.activate(state.socket)
+          |> result.replace(state)
+          |> result.map_error(fn(reason) {
+            Ended(state, error.Disconnected(reason))
+          })
+        })
       case started {
-        Ok(Nil) -> Ok(state)
-        Error(reason) -> {
+        Ok(state) -> Ok(state)
+        Error(ended) -> {
           native.close(state.socket)
           native.inflate_close(state.zrle)
           native.inflate_close(state.zlib)
-          Error(error.Disconnected(reason))
+          Error(ended.reason)
         }
       }
     }
@@ -503,15 +507,17 @@ fn request_screen(
   state: State,
   captures: List(Subject(Result(Capture, Error))),
 ) -> Result(State, Ended) {
+  let width = framebuffer.width(state.framebuffer)
+  let height = framebuffer.height(state.framebuffer)
   // An update under way: being read, or its first bytes (message type 0)
   // buffered. A partial clipboard or bell message is not.
-  let by = case state.watch_pending, state.phase, state.buffer {
-    False, _, _ -> AnyUpdate
-    True, InUpdate(_), _ | True, Idle, <<0, _:bits>> ->
-      WholeScreenAfterThisUpdate
-    True, Idle, _ -> WholeScreen
+  let first = case state.phase, state.buffer {
+    InUpdate(_), _ | Idle, <<0, _:bits>> -> state.updates + 1
+    Idle, _ -> state.updates
   }
-  State(..state, request: Some(Request(captures, by)))
+  let request =
+    Request(captures:, width:, height:, first:, missing: width * height)
+  State(..state, request: Some(request))
   |> transmit(update_request(state, incremental: False))
 }
 
@@ -679,7 +685,11 @@ fn advance(state: State) -> Result(State, Ended) {
                   State(
                     ..state,
                     painted: True,
-                    painted_area: state.painted_area + header.w * header.h,
+                    request: option.map(state.request, painted_for(
+                      _,
+                      state.updates,
+                      header.w * header.h,
+                    )),
                     last_paint: native.monotonic_ms(),
                   )
                 False -> state
@@ -843,20 +853,6 @@ fn resize_status(status: Int) -> String {
 const retry_after = 100
 
 fn finish_update(state: State) -> Result(State, Ended) {
-  let whole =
-    framebuffer.width(state.framebuffer) * framebuffer.height(state.framebuffer)
-  let #(serves, request) = case state.request {
-    None -> #(True, None)
-    Some(Request(captures:, by:)) ->
-      case by {
-        AnyUpdate -> #(True, state.request)
-        WholeScreen -> #(state.painted_area >= whole, state.request)
-        WholeScreenAfterThisUpdate -> #(
-          False,
-          Some(Request(captures, WholeScreen)),
-        )
-      }
-  }
   let painted = state.painted
   // Whatever answered, the server has no request of ours held any more: it
   // merges outstanding requests into the update it sends.
@@ -867,17 +863,31 @@ fn finish_update(state: State) -> Result(State, Ended) {
       updates: state.updates + 1,
       watch_pending: False,
       painted: False,
-      painted_area: 0,
-      request:,
     )
-  case painted, serves {
-    True, True -> finish_painted_update(state)
-    // An older answer to a watch request: the captures wait for the answer
-    // to their own full request, which is still to come.
-    True, False -> Ok(state)
-    False, _ -> finish_pixel_less_update(state)
+  case state.request {
+    None -> Ok(state)
+    Some(request) -> {
+      let same_size =
+        request.width == framebuffer.width(state.framebuffer)
+        && request.height == framebuffer.height(state.framebuffer)
+      case same_size, request.missing <= 0, painted {
+        // The server owes only the area it was asked for.
+        False, _, _ -> request_screen(state, request.captures)
+        True, True, _ -> answer(state, request.captures)
+        True, False, True -> Ok(state)
+        True, False, False -> ask_for_pixels(state)
+      }
+    }
   }
   |> result.try(watch)
+}
+
+/// Counts `area` pixels, painted by update number `update`.
+fn painted_for(request: Request, update: Int, area: Int) -> Request {
+  case update >= request.first {
+    True -> Request(..request, missing: request.missing - area)
+    False -> request
+  }
 }
 
 /// Keeps one incremental request outstanding while anyone waits for a
@@ -950,29 +960,32 @@ pub fn still_verdict(
   }
 }
 
-fn finish_pixel_less_update(state: State) -> Result(State, Ended) {
+/// After an update without pixels, while the screen is still to come.
+fn ask_for_pixels(state: State) -> Result(State, Ended) {
   // Some servers follow a size-only update with the pixels for the same
   // request (x11vnc); others wait for another request (TigerVNC).
-  case state.request, state.retry_at_once {
-    // An update no capture waits for, such as one answering a still-screen
-    // wait: nothing to retry.
-    None, _ -> Ok(state)
-    Some(_), True -> transmit(state, update_request(state, incremental: True))
-    Some(_), False -> {
+  case state.retry_at_once {
+    True -> transmit(state, update_request(state, incremental: True))
+    False -> {
       process.send_after(state.shared.self, retry_after, Retry(state.updates))
       Ok(state)
     }
   }
 }
 
-fn finish_painted_update(state: State) -> Result(State, Ended) {
+/// Answers `captures` with the screen, now whole, and goes on with what waited
+/// for it.
+fn answer(
+  state: State,
+  captures: List(Subject(Result(Capture, Error))),
+) -> Result(State, Ended) {
   let capture =
     Capture(
       width: framebuffer.width(state.framebuffer),
       height: framebuffer.height(state.framebuffer),
       pixels: framebuffer.pixels(state.framebuffer),
     )
-  list.each(captures(state), fn(reply) { process.send(reply, Ok(capture)) })
+  list.each(captures, fn(reply) { process.send(reply, Ok(capture)) })
   let state = State(..state, ready: True, request: None)
   use state <- result.try(case state.resizing {
     Deferred(width, height, reply) ->
