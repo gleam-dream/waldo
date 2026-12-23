@@ -278,6 +278,8 @@ pub fn text_becomes_keys_test() {
   // A Windows line end is one Enter; an accent of its own is a key of its own.
   assert keysyms("\r\n\r\t") == Ok([0xff0d, 0xff0d, 0xff09])
   assert keysyms("e\u{301}") == Ok([0x65, 0x01000301])
+  // Whether the server can type these is not known here.
+  assert keysyms("👍\u{200b}") == Ok([0x0101f44d, 0x0100200b])
   assert key.text("a\u{1}b\u{2}") == Error("\u{1}")
 }
 
@@ -292,54 +294,83 @@ pub fn parse_chords_test() {
   assert key.parse("ctrl+plus") == Ok([key.control, plus])
   assert key.parse("+") == Ok([plus])
   assert key.parse("f") == Ok([f])
-  let assert Error(_) = key.parse("ctrl+banana")
-  let assert Error(_) = key.parse("")
+  // The order written is the order pressed.
+  let assert Ok(c) = key.character("c")
+  assert key.parse("c+ctrl") == Ok([c, key.control])
 }
 
-pub fn every_function_key_has_its_name_test() {
-  let keys = [
-    key.f1,
-    key.f2,
-    key.f3,
-    key.f4,
-    key.f5,
-    key.f6,
-    key.f7,
-    key.f8,
-    key.f9,
-    key.f10,
-    key.f11,
-    key.f12,
-    key.f13,
-    key.f14,
-    key.f15,
-    key.f16,
-    key.f17,
-    key.f18,
-    key.f19,
-    key.f20,
-    key.f21,
-    key.f22,
-    key.f23,
-    key.f24,
-    key.f25,
-    key.f26,
-    key.f27,
-    key.f28,
-    key.f29,
-    key.f30,
-    key.f31,
-    key.f32,
-    key.f33,
-    key.f34,
-    key.f35,
-  ]
-  list.index_map(keys, fn(key, index) {
-    assert key.parse("F" <> int.to_string(index + 1)) == Ok([key])
-    assert key.keysym(key) == 0xffbe + index
+/// `+` separates the keys and is a key itself.
+pub fn a_plus_at_the_end_of_a_chord_is_a_key_test() {
+  let assert Ok(plus) = key.character("+")
+  assert key.parse("ctrl++") == Ok([key.control, plus])
+  assert key.parse(" ctrl + + ") == Ok([key.control, plus])
+}
+
+pub fn a_chord_that_names_no_key_says_why_test() {
+  assert key.parse("ctrl+ Banana") == Error(key.UnknownKey("Banana"))
+  assert key.parse("F0") == Error(key.UnknownKey("F0"))
+  assert key.parse("F36") == Error(key.UnknownKey("F36"))
+  list.each(["", "  ", "ctrl+", "+ctrl", "ctrl++c", "++"], fn(chord) {
+    assert key.parse(chord) == Error(key.EmptyChord)
   })
-  let assert Error(_) = key.parse("F0")
-  let assert Error(_) = key.parse("F36")
+}
+
+/// The numbers are those of X11's keysymdef.h.
+pub fn every_named_key_has_its_number_test() {
+  [
+    #(key.enter, ["enter", "return"], 0xff0d),
+    #(key.tab, ["tab"], 0xff09),
+    #(key.escape, ["escape", "esc"], 0xff1b),
+    #(key.backspace, ["backspace"], 0xff08),
+    #(key.delete, ["delete", "del"], 0xffff),
+    #(key.insert, ["insert", "ins"], 0xff63),
+    #(key.space, ["space"], 0x20),
+    #(key.home, ["home"], 0xff50),
+    #(key.end, ["end"], 0xff57),
+    #(key.page_up, ["pageup", "pgup"], 0xff55),
+    #(key.page_down, ["pagedown", "pgdn"], 0xff56),
+    #(key.up, ["up"], 0xff52),
+    #(key.down, ["down"], 0xff54),
+    #(key.left, ["left"], 0xff51),
+    #(key.right, ["right"], 0xff53),
+    #(key.shift, ["shift"], 0xffe1),
+    #(key.control, ["control", "ctrl"], 0xffe3),
+    #(key.alt, ["alt", "option", "opt"], 0xffe9),
+    #(key.super, ["super", "win", "windows", "cmd", "command"], 0xffeb),
+    #(key.meta, ["meta"], 0xffe7),
+    #(key.caps_lock, ["capslock"], 0xffe5),
+    #(key.print_screen, ["printscreen", "print"], 0xff61),
+    #(key.menu, ["menu"], 0xff67),
+    #(key.f1, ["f1"], 0xffbe),
+    #(key.f2, ["f2"], 0xffbf),
+    #(key.f3, ["f3"], 0xffc0),
+    #(key.f4, ["f4"], 0xffc1),
+    #(key.f5, ["f5"], 0xffc2),
+    #(key.f6, ["f6"], 0xffc3),
+    #(key.f7, ["f7"], 0xffc4),
+    #(key.f8, ["f8"], 0xffc5),
+    #(key.f9, ["f9"], 0xffc6),
+    #(key.f10, ["f10"], 0xffc7),
+    #(key.f11, ["f11"], 0xffc8),
+    #(key.f12, ["f12"], 0xffc9),
+  ]
+  |> list.each(fn(row) {
+    let #(named, names, number) = row
+    assert key.keysym(named) == number
+    list.each(names, fn(name) {
+      assert key.parse(name) == Ok([named])
+      assert key.parse(string.uppercase(name)) == Ok([named])
+    })
+  })
+}
+
+/// Few keyboards have these, so they have no constants.
+pub fn a_chord_can_name_the_keys_f13_to_f35_test() {
+  let keysyms =
+    list.map(["F13", "f24", "F35"], fn(name) {
+      key.parse(name) |> result.map(list.map(_, key.keysym))
+    })
+  assert keysyms == [Ok([0xffca]), Ok([0xffd5]), Ok([0xffe0])]
 }
 
 pub fn a_character_key_is_one_character_test() {
@@ -371,7 +402,8 @@ pub fn a_control_character_without_a_key_is_refused_test() {
   })
 }
 
-pub fn a_number_that_is_no_keysym_is_refused_test() {
+/// The ranges are checked, not whether X11 names a key there.
+pub fn a_number_outside_the_keysym_ranges_is_refused_test() {
   let refused = [
     -1, 0, 0x1f, 0x7f, 0x9f, 0x01000000, 0x010000ff, 0x0100d800, 0x0100dfff,
     0x01110000, 0x01ffffff, 0x20000000,
