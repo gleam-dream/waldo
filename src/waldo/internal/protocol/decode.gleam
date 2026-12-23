@@ -59,6 +59,81 @@ fn rre_subrects(
   }
 }
 
+// --- Tiles -----------------------------------------------------------------
+
+type Tile {
+  Tile(w: Int, pixels: BitArray)
+}
+
+/// Decodes a `w` by `h` rectangle sent as tiles of at most `size` by `size`,
+/// left to right and top to bottom. `tile` decodes one of the given width
+/// and height, taking and returning what it carries over to the next.
+fn tiles(
+  data: BitArray,
+  w: Int,
+  h: Int,
+  size: Int,
+  carried: carried,
+  tile: fn(BitArray, Int, Int, carried) -> Parse(#(BitArray, carried)),
+) -> Parse(BitArray) {
+  tile_rows(data, w, h, size, carried, tile, [])
+}
+
+fn tile_rows(
+  data: BitArray,
+  w: Int,
+  h: Int,
+  size: Int,
+  carried: carried,
+  tile: fn(BitArray, Int, Int, carried) -> Parse(#(BitArray, carried)),
+  rows: List(BitArray),
+) -> Parse(BitArray) {
+  case h <= 0 {
+    True -> Parsed(bit_array.concat(list.reverse(rows)), data)
+    False -> {
+      let th = int.min(size, h)
+      use #(row, carried), data <- wire.then(
+        tile_row(data, w, th, size, carried, tile, []),
+      )
+      tile_rows(data, w, h - size, size, carried, tile, [row, ..rows])
+    }
+  }
+}
+
+fn tile_row(
+  data: BitArray,
+  w: Int,
+  th: Int,
+  size: Int,
+  carried: carried,
+  tile: fn(BitArray, Int, Int, carried) -> Parse(#(BitArray, carried)),
+  done: List(Tile),
+) -> Parse(#(BitArray, carried)) {
+  case w <= 0 {
+    True -> Parsed(#(join_tiles(list.reverse(done), th), carried), data)
+    False -> {
+      let tw = int.min(size, w)
+      use #(pixels, carried), data <- wire.then(tile(data, tw, th, carried))
+      let done = [Tile(tw, pixels), ..done]
+      tile_row(data, w - size, th, size, carried, tile, done)
+    }
+  }
+}
+
+/// Joins tiles of one row, all `th` pixels high, into row-major pixels.
+fn join_tiles(tiles: List(Tile), th: Int) -> BitArray {
+  int.range(0, th, [], fn(acc, row) {
+    list.fold(tiles, acc, fn(acc, tile) {
+      case bit_array.slice(tile.pixels, row * tile.w * bpp, tile.w * bpp) {
+        Ok(segment) -> [segment, ..acc]
+        Error(Nil) -> acc
+      }
+    })
+  })
+  |> list.reverse
+  |> bit_array.concat
+}
+
 // --- Hextile ---------------------------------------------------------------
 
 const hextile_raw = 1
@@ -71,88 +146,30 @@ const hextile_any_subrects = 8
 
 const hextile_subrects_coloured = 16
 
-type Tile {
-  Tile(w: Int, h: Int, pixels: BitArray)
+/// The colours a tile inherits when it does not set its own.
+type Colours {
+  Colours(background: BitArray, foreground: BitArray)
 }
 
 pub fn hextile(data: BitArray, w: Int, h: Int) -> Parse(BitArray) {
-  hextile_bands(data, w, h, 0, <<0, 0, 0, 0>>, <<0, 0, 0, 0>>, [])
-}
-
-fn hextile_bands(
-  data: BitArray,
-  w: Int,
-  h: Int,
-  y: Int,
-  background: BitArray,
-  foreground: BitArray,
-  bands: List(BitArray),
-) -> Parse(BitArray) {
-  case y >= h {
-    True -> Parsed(bit_array.concat(list.reverse(bands)), data)
-    False -> {
-      let th = int.min(16, h - y)
-      case hextile_band(data, w, th, 0, background, foreground, []) {
-        Parsed(#(band, background, foreground), rest) ->
-          hextile_bands(rest, w, h, y + 16, background, foreground, [
-            band,
-            ..bands
-          ])
-        NeedMore -> NeedMore
-        Invalid(reason) -> Invalid(reason)
-      }
-    }
-  }
-}
-
-fn hextile_band(
-  data: BitArray,
-  w: Int,
-  th: Int,
-  x: Int,
-  background: BitArray,
-  foreground: BitArray,
-  tiles: List(Tile),
-) -> Parse(#(BitArray, BitArray, BitArray)) {
-  case x >= w {
-    True ->
-      Parsed(
-        #(join_band(list.reverse(tiles), th), background, foreground),
-        data,
-      )
-    False -> {
-      let tw = int.min(16, w - x)
-      case hextile_tile(data, tw, th, background, foreground) {
-        Parsed(#(tile, background, foreground), rest) ->
-          hextile_band(rest, w, th, x + 16, background, foreground, [
-            tile,
-            ..tiles
-          ])
-        NeedMore -> NeedMore
-        Invalid(reason) -> Invalid(reason)
-      }
-    }
-  }
+  let black = <<0, 0, 0, 0>>
+  tiles(data, w, h, 16, Colours(black, black), hextile_tile)
 }
 
 fn hextile_tile(
   data: BitArray,
   tw: Int,
   th: Int,
-  background: BitArray,
-  foreground: BitArray,
-) -> Parse(#(Tile, BitArray, BitArray)) {
+  colours: Colours,
+) -> Parse(#(BitArray, Colours)) {
   case data {
     <<kind, rest:bits>> ->
       case int.bitwise_and(kind, hextile_raw) != 0 {
-        True ->
-          case raw(rest, tw, th) {
-            Parsed(pixels, rest) ->
-              Parsed(#(Tile(tw, th, pixels), background, foreground), rest)
-            NeedMore -> NeedMore
-            Invalid(reason) -> Invalid(reason)
-          }
-        False -> hextile_painted(rest, kind, tw, th, background, foreground)
+        True -> {
+          use pixels, rest <- wire.then(raw(rest, tw, th))
+          Parsed(#(pixels, colours), rest)
+        }
+        False -> hextile_painted(rest, kind, tw, th, colours)
       }
     _ -> NeedMore
   }
@@ -163,61 +180,37 @@ fn hextile_painted(
   kind: Int,
   tw: Int,
   th: Int,
-  background: BitArray,
-  foreground: BitArray,
-) -> Parse(#(Tile, BitArray, BitArray)) {
+  colours: Colours,
+) -> Parse(#(BitArray, Colours)) {
   let has = fn(bit) { int.bitwise_and(kind, bit) != 0 }
-  let pixel = fn(data, present, current) {
+  let pixel = fn(data, present, inherited) {
     case present, data {
-      False, _ -> Ok(#(current, data))
-      True, <<value:bytes-size(4), rest:bits>> -> Ok(#(value, rest))
-      True, _ -> Error(Nil)
+      False, _ -> Parsed(inherited, data)
+      True, <<value:bytes-size(4), rest:bits>> -> Parsed(value, rest)
+      True, _ -> NeedMore
     }
   }
-  case pixel(data, has(hextile_background), background) {
-    Error(Nil) -> NeedMore
-    Ok(#(background, data)) ->
-      case pixel(data, has(hextile_foreground), foreground) {
-        Error(Nil) -> NeedMore
-        Ok(#(foreground, data)) -> {
-          let canvas = framebuffer.filled(tw, th, background)
-          case has(hextile_any_subrects), data {
-            False, _ ->
-              Parsed(
-                #(
-                  Tile(tw, th, framebuffer.pixels(canvas)),
-                  background,
-                  foreground,
-                ),
-                data,
-              )
-            True, <<count, rest:bits>> ->
-              case
-                hextile_subrects(
-                  rest,
-                  count,
-                  has(hextile_subrects_coloured),
-                  foreground,
-                  canvas,
-                )
-              {
-                Parsed(canvas, rest) ->
-                  Parsed(
-                    #(
-                      Tile(tw, th, framebuffer.pixels(canvas)),
-                      background,
-                      foreground,
-                    ),
-                    rest,
-                  )
-                NeedMore -> NeedMore
-                Invalid(reason) -> Invalid(reason)
-              }
-            True, _ -> NeedMore
-          }
-        }
-      }
-  }
+  use background, data <- wire.then(pixel(
+    data,
+    has(hextile_background),
+    colours.background,
+  ))
+  use foreground, data <- wire.then(pixel(
+    data,
+    has(hextile_foreground),
+    colours.foreground,
+  ))
+  let canvas = framebuffer.filled(tw, th, background)
+  use canvas, data <- wire.then(case has(hextile_any_subrects), data {
+    False, _ -> Parsed(canvas, data)
+    True, <<count, rest:bits>> -> {
+      let coloured = has(hextile_subrects_coloured)
+      hextile_subrects(rest, count, coloured, foreground, canvas)
+    }
+    True, _ -> NeedMore
+  })
+  let colours = Colours(background:, foreground:)
+  Parsed(#(framebuffer.pixels(canvas), colours), data)
 }
 
 fn hextile_subrects(
@@ -249,100 +242,52 @@ fn hextile_subrects(
   }
 }
 
-/// Joins tiles of one band, all `th` rows high, into row-major pixels.
-fn join_band(tiles: List(Tile), th: Int) -> BitArray {
-  int.range(0, th, [], fn(acc, row) {
-    list.fold(tiles, acc, fn(acc, tile) {
-      case bit_array.slice(tile.pixels, row * tile.w * bpp, tile.w * bpp) {
-        Ok(segment) -> [segment, ..acc]
-        Error(Nil) -> acc
-      }
-    })
-  })
-  |> list.reverse
-  |> bit_array.concat
-}
-
 // --- ZRLE ------------------------------------------------------------------
 
 /// Decodes inflated ZRLE data covering a `w` by `h` rectangle in 64-pixel
 /// tiles. The input is complete, so a shortfall is an error.
 pub fn zrle(data: BitArray, w: Int, h: Int) -> Result(BitArray, String) {
-  zrle_bands(data, w, h, 0, [])
-}
-
-fn zrle_bands(
-  data: BitArray,
-  w: Int,
-  h: Int,
-  y: Int,
-  bands: List(BitArray),
-) -> Result(BitArray, String) {
-  case y >= h {
-    True -> Ok(bit_array.concat(list.reverse(bands)))
-    False -> {
-      let th = int.min(64, h - y)
-      case zrle_band(data, w, th, 0, []) {
-        Ok(#(band, rest)) -> zrle_bands(rest, w, h, y + 64, [band, ..bands])
-        Error(reason) -> Error(reason)
-      }
-    }
+  let tile = fn(data, tw, th, _carried) {
+    use pixels, rest <- wire.then(zrle_tile(data, tw, th))
+    Parsed(#(pixels, Nil), rest)
+  }
+  case tiles(data, w, h, 64, Nil, tile) {
+    Parsed(pixels, _) -> Ok(pixels)
+    NeedMore -> Error("truncated ZRLE tile")
+    Invalid(reason) -> Error(reason)
   }
 }
 
-fn zrle_band(
-  data: BitArray,
-  w: Int,
-  th: Int,
-  x: Int,
-  tiles: List(Tile),
-) -> Result(#(BitArray, BitArray), String) {
-  case x >= w {
-    True -> Ok(#(join_band(list.reverse(tiles), th), data))
-    False -> {
-      let tw = int.min(64, w - x)
-      case zrle_tile(data, tw, th) {
-        Ok(#(pixels, rest)) ->
-          zrle_band(rest, w, th, x + 64, [Tile(tw, th, pixels), ..tiles])
-        Error(reason) -> Error(reason)
-      }
-    }
-  }
-}
-
-const truncated = "truncated ZRLE tile"
-
-fn zrle_tile(
-  data: BitArray,
-  tw: Int,
-  th: Int,
-) -> Result(#(BitArray, BitArray), String) {
+fn zrle_tile(data: BitArray, tw: Int, th: Int) -> Parse(BitArray) {
   let count = tw * th
   case data {
     <<0, rest:bits>> -> {
       let size = count * 3
       case rest {
         <<pixels:bytes-size(size), rest:bits>> ->
-          Ok(#(native.rgb_to_rgbx(pixels), rest))
-        _ -> Error(truncated)
+          Parsed(native.rgb_to_rgbx(pixels), rest)
+        _ -> NeedMore
       }
     }
     <<1, r, g, b, rest:bits>> ->
-      Ok(#(native.repeat(<<r, g, b, 0>>, count), rest))
-    <<kind, rest:bits>> if kind >= 2 && kind <= 16 ->
-      case palette(rest, kind, []) {
-        Ok(#(colours, rest)) -> packed(rest, colours, kind, tw, th)
-        Error(reason) -> Error(reason)
+      Parsed(native.repeat(<<r, g, b, 0>>, count), rest)
+    <<kind, rest:bits>> if kind >= 2 && kind <= 16 -> {
+      use colours, rest <- wire.then(palette(rest, kind, []))
+      let bits = case kind {
+        2 -> 1
+        _ if kind <= 4 -> 2
+        _ -> 4
       }
+      packed(rest, index(colours), bits, tw, th, [])
+    }
     <<128, rest:bits>> -> plain_rle(rest, count, [])
-    <<kind, rest:bits>> if kind >= 130 ->
-      case palette(rest, kind - 128, []) {
-        Ok(#(colours, rest)) -> palette_rle(rest, colours, count, [])
-        Error(reason) -> Error(reason)
-      }
+    <<kind, rest:bits>> if kind >= 130 -> {
+      use colours, rest <- wire.then(palette(rest, kind - 128, []))
+      palette_rle(rest, index(colours), count, [])
+    }
     <<kind, _:bits>> ->
-      Error("unsupported ZRLE subencoding " <> int.to_string(kind))
-    _ -> Error(truncated)
+      Invalid("unsupported ZRLE subencoding " <> int.to_string(kind))
+    _ -> NeedMore
   }
 }
 
@@ -350,41 +295,33 @@ fn palette(
   data: BitArray,
   remaining: Int,
   acc: List(BitArray),
-) -> Result(#(List(BitArray), BitArray), String) {
+) -> Parse(List(BitArray)) {
   case remaining, data {
-    0, _ -> Ok(#(list.reverse(acc), data))
+    0, _ -> Parsed(list.reverse(acc), data)
     _, <<r, g, b, rest:bits>> ->
       palette(rest, remaining - 1, [<<r, g, b, 0>>, ..acc])
-    _, _ -> Error(truncated)
+    _, _ -> NeedMore
   }
 }
 
+/// `rows` rows of `tw` palette indices, each row padded to a whole byte.
 fn packed(
   data: BitArray,
-  colours: List(BitArray),
-  size: Int,
+  lookup: fn(Int) -> BitArray,
+  bits: Int,
   tw: Int,
-  th: Int,
-) -> Result(#(BitArray, BitArray), String) {
-  let bits = case size {
-    2 -> 1
-    _ if size <= 4 -> 2
-    _ -> 4
-  }
+  rows: Int,
+  acc: List(BitArray),
+) -> Parse(BitArray) {
   let row_bytes = { tw * bits + 7 } / 8
-  let lookup = index(colours)
-  int.range(0, th, Ok(#([], data)), fn(state, _row) {
-    case state {
-      Error(reason) -> Error(reason)
-      Ok(#(acc, data)) ->
-        case data {
-          <<line:bytes-size(row_bytes), rest:bits>> ->
-            Ok(#(unpack(line, bits, tw, lookup, acc), rest))
-          _ -> Error(truncated)
-        }
+  case rows, data {
+    0, _ -> Parsed(bit_array.concat(list.reverse(acc)), data)
+    _, <<line:bytes-size(row_bytes), rest:bits>> -> {
+      let acc = unpack(line, bits, tw, lookup, acc)
+      packed(rest, lookup, bits, tw, rows - 1, acc)
     }
-  })
-  |> result_map(fn(pair) { #(bit_array.concat(list.reverse(pair.0)), pair.1) })
+    _, _ -> NeedMore
+  }
 }
 
 fn unpack(
@@ -406,61 +343,43 @@ fn plain_rle(
   data: BitArray,
   remaining: Int,
   acc: List(BitArray),
-) -> Result(#(BitArray, BitArray), String) {
+) -> Parse(BitArray) {
   case remaining <= 0, data {
-    True, _ -> Ok(#(bit_array.concat(list.reverse(acc)), data))
-    False, <<r, g, b, rest:bits>> ->
-      case run_length(rest, 1) {
-        Ok(#(length, rest)) ->
-          plain_rle(rest, remaining - length, [
-            native.repeat(<<r, g, b, 0>>, int.min(length, remaining)),
-            ..acc
-          ])
-        Error(reason) -> Error(reason)
-      }
-    False, _ -> Error(truncated)
+    True, _ -> Parsed(bit_array.concat(list.reverse(acc)), data)
+    False, <<r, g, b, rest:bits>> -> {
+      use length, rest <- wire.then(run_length(rest, 1))
+      let run = native.repeat(<<r, g, b, 0>>, int.min(length, remaining))
+      plain_rle(rest, remaining - length, [run, ..acc])
+    }
+    False, _ -> NeedMore
   }
 }
 
 fn palette_rle(
   data: BitArray,
-  colours: List(BitArray),
-  remaining: Int,
-  acc: List(BitArray),
-) -> Result(#(BitArray, BitArray), String) {
-  let lookup = index(colours)
-  palette_rle_loop(data, lookup, remaining, acc)
-}
-
-fn palette_rle_loop(
-  data: BitArray,
   lookup: fn(Int) -> BitArray,
   remaining: Int,
   acc: List(BitArray),
-) -> Result(#(BitArray, BitArray), String) {
+) -> Parse(BitArray) {
   case remaining <= 0, data {
-    True, _ -> Ok(#(bit_array.concat(list.reverse(acc)), data))
+    True, _ -> Parsed(bit_array.concat(list.reverse(acc)), data)
     False, <<0:1, value:7, rest:bits>> ->
-      palette_rle_loop(rest, lookup, remaining - 1, [lookup(value), ..acc])
-    False, <<1:1, value:7, rest:bits>> ->
-      case run_length(rest, 1) {
-        Ok(#(length, rest)) ->
-          palette_rle_loop(rest, lookup, remaining - length, [
-            native.repeat(lookup(value), int.min(length, remaining)),
-            ..acc
-          ])
-        Error(reason) -> Error(reason)
-      }
-    False, _ -> Error(truncated)
+      palette_rle(rest, lookup, remaining - 1, [lookup(value), ..acc])
+    False, <<1:1, value:7, rest:bits>> -> {
+      use length, rest <- wire.then(run_length(rest, 1))
+      let run = native.repeat(lookup(value), int.min(length, remaining))
+      palette_rle(rest, lookup, remaining - length, [run, ..acc])
+    }
+    False, _ -> NeedMore
   }
 }
 
 /// Run lengths are one plus the sum of bytes up to the first byte below 255.
-fn run_length(data: BitArray, total: Int) -> Result(#(Int, BitArray), String) {
+fn run_length(data: BitArray, total: Int) -> Parse(Int) {
   case data {
     <<255, rest:bits>> -> run_length(rest, total + 255)
-    <<value, rest:bits>> -> Ok(#(total + value, rest))
-    _ -> Error(truncated)
+    <<value, rest:bits>> -> Parsed(total + value, rest)
+    _ -> NeedMore
   }
 }
 
@@ -472,12 +391,5 @@ fn index(colours: List(BitArray)) -> fn(Int) -> BitArray {
       Ok(colour) -> colour
       Error(Nil) -> <<0, 0, 0, 0>>
     }
-  }
-}
-
-fn result_map(result: Result(a, e), with: fn(a) -> b) -> Result(b, e) {
-  case result {
-    Ok(value) -> Ok(with(value))
-    Error(error) -> Error(error)
   }
 }

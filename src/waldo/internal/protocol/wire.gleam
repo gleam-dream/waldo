@@ -17,6 +17,15 @@ pub type Parse(a) {
   Invalid(reason: String)
 }
 
+/// Goes on parsing what follows a parsed value.
+pub fn then(parse: Parse(a), next: fn(a, BitArray) -> Parse(b)) -> Parse(b) {
+  case parse {
+    Parsed(value, rest) -> next(value, rest)
+    NeedMore -> NeedMore
+    Invalid(reason) -> Invalid(reason)
+  }
+}
+
 // Encodings. Pseudo-encodings announce capabilities.
 
 pub const encoding_raw = 0

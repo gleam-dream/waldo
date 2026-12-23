@@ -145,6 +145,45 @@ pub fn hextile_coloured_subrects_and_raw_tiles_test() {
     == Parsed(bit_array.concat([red, blue]), <<>>)
 }
 
+pub fn hextile_walks_rows_of_tiles_and_carries_colours_test() {
+  // 17 by 17: a red tile, one pixel wide green, then a row that inherits
+  // green, and a raw blue corner.
+  let data = <<2, red:bits, 2, green:bits, 0, 1, blue:bits, 9>>
+  let expected =
+    list.flatten([
+      list.repeat(bit_array.concat([native.repeat(red, 16), green]), 16),
+      [native.repeat(green, 16), blue],
+    ])
+  assert decode.hextile(data, 17, 17)
+    == Parsed(bit_array.concat(expected), <<9>>)
+  // Every shorter input asks for more.
+  let assert <<short:bytes-size(14), _:bits>> = data
+  assert decode.hextile(short, 17, 17) == NeedMore
+}
+
+pub fn zrle_walks_rows_of_tiles_test() {
+  // 65 by 65: red, green, blue and a raw red corner.
+  let data = <<1, 255, 0, 0, 1, 0, 255, 0, 1, 0, 0, 255, 0, 255, 0, 0>>
+  let expected =
+    list.flatten([
+      list.repeat(bit_array.concat([native.repeat(red, 64), green]), 64),
+      [native.repeat(blue, 64), red],
+    ])
+  assert decode.zrle(data, 65, 65) == Ok(bit_array.concat(expected))
+}
+
+pub fn zrle_errors_test() {
+  let truncated = Error("truncated ZRLE tile")
+  assert decode.zrle(<<>>, 1, 1) == truncated
+  assert decode.zrle(<<0, 1, 2>>, 2, 1) == truncated
+  assert decode.zrle(<<2, 1, 1, 1>>, 2, 1) == truncated
+  assert decode.zrle(<<2, 1, 1, 1, 2, 2, 2>>, 2, 1) == truncated
+  assert decode.zrle(<<128, 1, 1, 1, 255>>, 2, 1) == truncated
+  assert decode.zrle(<<130, 1, 1, 1, 2, 2, 2, 0x81>>, 2, 1) == truncated
+  assert decode.zrle(<<17>>, 1, 1) == Error("unsupported ZRLE subencoding 17")
+  assert decode.zrle(<<129>>, 1, 1) == Error("unsupported ZRLE subencoding 129")
+}
+
 pub fn zrle_solid_and_raw_tiles_test() {
   // 65 by 1: a solid 64-pixel tile, then a raw 1-pixel tile.
   let data = <<1, 0, 255, 0, 0, 0, 0, 255>>
