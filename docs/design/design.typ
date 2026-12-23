@@ -217,7 +217,7 @@
         compiled from `examples/usage`, which `dev/live` runs against the
         same servers, so a public signature change breaks the build before
         it breaks a reader.],
-      paths: ("src", "src/waldo"),
+      paths: ("src",),
     )
 
     #unit(
