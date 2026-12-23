@@ -5,7 +5,7 @@ import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/string
 import scripted.{
-  type Step, Check, Receive, ReceiveSlowly, Send, Sleep, StartTls, Tell,
+  type Step, Check, Outlive, Receive, ReceiveSlowly, Send, Sleep, StartTls, Tell,
 }
 import waldo
 import waldo/config.{
@@ -400,4 +400,69 @@ pub fn a_pause_keeps_the_order_of_what_came_test() {
   assert native.pause(socket) == <<"ab":utf8>>
   assert native.read(socket, 10) == Error(native.TimedOut)
   native.close(socket)
+}
+
+// --- Servers that stop reading during the login -----------------------------
+
+/// The limit holds although the password is more than the network takes.
+fn times_out_with_a_password_nobody_reads(
+  security: List(Step),
+  then: List(Step),
+) -> Nil {
+  let gate = process.spawn_unlinked(fn() { process.sleep(8000) })
+  let config =
+    scripted.config([
+      list.flatten([
+        scripted.version("008"),
+        security,
+        then,
+        [Outlive(gate)],
+      ]),
+    ])
+  let credentials = Account("ann", string.repeat("x", 12_000_000))
+  let answer =
+    scripted.in_background(fn() {
+      handshake.run(Config(..config, connect_timeout: 1000, credentials:))
+    })
+  assert process.receive(answer, 2000) == Ok(Error(error.Timeout))
+}
+
+pub fn a_server_that_stops_reading_during_the_login_test() {
+  times_out_with_a_password_nobody_reads(scripted.vencrypt(256), [])
+}
+
+/// The client's next message waits behind the password.
+pub fn a_server_that_lets_in_without_reading_test() {
+  times_out_with_a_password_nobody_reads(scripted.vencrypt(256), [
+    Send(accepted),
+  ])
+}
+
+fn x509_plain() -> List(Step) {
+  list.append(scripted.vencrypt(262), [Send(<<1>>), StartTls(True)])
+}
+
+pub fn a_tls_server_that_stops_reading_during_the_login_test() {
+  times_out_with_a_password_nobody_reads(x509_plain(), [])
+}
+
+pub fn a_tls_server_that_lets_in_without_reading_test() {
+  times_out_with_a_password_nobody_reads(x509_plain(), [Send(accepted)])
+}
+
+/// Only a failed login drops what is unsent.
+pub fn closing_after_a_login_still_sends_everything_test() {
+  let read = process.new_subject()
+  let text = string.repeat("x", 12_000_000)
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Receive(wire.client_cut_text(text)),
+        Tell(read),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert waldo.set_clipboard(desktop, text) == Ok(Nil)
+  waldo.close(desktop)
+  assert process.receive(read, 5000) == Ok(Nil)
 }

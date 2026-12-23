@@ -42,9 +42,14 @@ pub fn send(socket: Socket, data: BitArray) -> Result(Nil, String)
 @external(erlang, "waldo_ffi", "unsent")
 pub fn unsent(socket: Socket) -> Int
 
-/// Makes the next `close` drop what is unsent instead of waiting for it.
-@external(erlang, "waldo_ffi", "discard")
-pub fn discard(socket: Socket) -> Nil
+/// Lets a send fail after `timeout` milliseconds, and `close` drop what is
+/// unsent instead of waiting for it.
+@external(erlang, "waldo_ffi", "limit_sends")
+pub fn limit_sends(socket: Socket, timeout: Int) -> Nil
+
+/// Undoes `limit_sends`.
+@external(erlang, "waldo_ffi", "unlimit_sends")
+pub fn unlimit_sends(socket: Socket) -> Nil
 
 @external(erlang, "waldo_ffi", "recv")
 pub fn recv(

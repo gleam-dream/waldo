@@ -8,7 +8,8 @@
     connect/3,
     send/2,
     unsent/1,
-    discard/1,
+    limit_sends/2,
+    unlimit_sends/1,
     recv/3,
     pause/1,
     read/2,
@@ -63,14 +64,24 @@ unsent({tls, S}) -> unsent_bytes(ssl:getstat(S, [send_pend])).
 unsent_bytes({ok, [{send_pend, Bytes}]}) -> Bytes;
 unsent_bytes({error, _}) -> 0.
 
-%% Makes the next close give up what is unsent instead of waiting seconds for
-%% it. A TLS close sends an alert first, which needs the limit.
-discard(Socket) ->
-    Options = [{linger, {true, 0}}, {send_timeout, 1}, {send_timeout_close, true}],
-    _ = case Socket of
-        {tcp, S} -> inet:setopts(S, Options);
-        {tls, S} -> ssl:setopts(S, Options)
-    end,
+%% Until unlimit_sends, a send fails after Timeout, and a close drops what is
+%% unsent. Without this both can wait minutes for a server that stopped reading.
+limit_sends(Socket, Timeout) ->
+    set_options(Socket, [
+        {send_timeout, Timeout}, {send_timeout_close, true}, {linger, {true, 0}}
+    ]).
+
+unlimit_sends(Socket) ->
+    set_options(Socket, [
+        {send_timeout, infinity}, {send_timeout_close, false}, {linger, {false, 0}}
+    ]).
+
+%% A closed socket takes no options; its next use says why.
+set_options({tcp, S}, Options) ->
+    _ = inet:setopts(S, Options),
+    nil;
+set_options({tls, S}, Options) ->
+    _ = ssl:setopts(S, Options),
     nil.
 
 recv(_Socket, 0, _Timeout) ->
