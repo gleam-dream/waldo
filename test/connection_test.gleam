@@ -310,7 +310,7 @@ pub fn keys_release_in_reverse_order_test() {
     wire.key_event(False, control),
   ]
   sends(chord, waldo.press(_, "ctrl+c"))
-  sends(chord, waldo.press_keys(_, [key.Control, key.Character("c")]))
+  sends(chord, waldo.press_keys(_, [key.Control, key.Keysym(0x63)]))
   sends([wire.key_event(False, control)], waldo.key_up(_, key.Control))
 }
 
