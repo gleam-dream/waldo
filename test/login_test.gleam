@@ -231,7 +231,7 @@ pub fn an_untrusted_certificate_is_refused_test() {
         [Send(<<1>>), StartTls(True)],
       ]),
     ])
-  let assert Error(error.ConnectionFailed("TLS: " <> _)) =
+  let assert Error(error.ConnectionFailed("TLS: {tls_alert,{unknown_ca," <> _)) =
     waldo.connect(Config(..config, encryption: Required(SystemCertificates)))
 }
 
