@@ -1,7 +1,7 @@
 //// Typed bindings to `waldo_ffi` and to Erlang itself. Nothing here decides protocol behaviour.
 
 import gleam/dynamic.{type Dynamic}
-import gleam/erlang/process.{type Name, type Subject}
+import gleam/erlang/process.{type Name, type Pid, type Subject}
 import waldo/config.{type TlsVerification}
 
 pub type Socket
@@ -130,6 +130,18 @@ pub fn try_send(
     Error(Nil) -> Ok(process.send(subject, message))
   }
 }
+
+/// Sends `message` for `subject` to `pid`, which was found to own it, even if
+/// another process has taken its name since.
+pub fn send_to(pid: Pid, subject: Subject(message), message: message) -> Nil {
+  case process.subject_name(subject) {
+    Ok(name) -> send_named(pid, name, message)
+    Error(Nil) -> process.send(subject, message)
+  }
+}
+
+@external(erlang, "waldo_ffi", "send_named")
+fn send_named(pid: Pid, name: Name(message), message: message) -> Nil
 
 @external(erlang, "waldo_ffi", "send_to_name")
 fn send_to_name(name: Name(message), message: message) -> Result(Nil, Nil)
