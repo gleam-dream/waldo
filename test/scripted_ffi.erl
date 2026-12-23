@@ -1,6 +1,6 @@
 %% Runs the scripts of `scripted.gleam`: one connection each, in order.
 -module(scripted_ffi).
--export([serve/1, decrypt/2, halves/1]).
+-export([serve/1, decrypt/2, halves/1, await_waiting/1]).
 
 serve(Scripts) ->
     {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
@@ -85,3 +85,10 @@ halves(Data) ->
     Second = iolist_to_binary(zlib:deflate(Z, Data, sync)),
     zlib:close(Z),
     {First, Second}.
+
+await_waiting(Pid) ->
+    case process_info(Pid, status) of
+        {status, waiting} -> nil;
+        undefined -> nil;
+        _ -> erlang:yield(), await_waiting(Pid)
+    end.
