@@ -41,10 +41,13 @@
       timeout together, and returns `Timeout` or `Disconnected` instead of
       raising. A dropped connection never takes its caller down.
     ]
-    #invariant(title: "A screenshot shows the screen after the caller's earlier input", enforcement: "mechanism")[
+    #invariant(title: "A screenshot answers a request made after the caller's earlier input", enforcement: "mechanism")[
       Input and requests travel in order on one socket. A #term("term-screenshot")
-      is answered only by an update the server sent for a full request made
-      after the call began.
+      is answered once as many pixels as the screen has were painted by
+      updates that began after its own full request (#adr(6)). One case
+      remains: RFB does not say which request an update answers, so late
+      pixels for an older request that repaint as much as the whole screen
+      can serve it and miss input from the last few milliseconds.
     ]
     #principle(title: "Choose the safest login the credentials allow")[
       The client picks among the server's offers by credentials and the
@@ -172,8 +175,8 @@
       ),
       caption: [The request left over from the wait may be answered with
         pixels older than the click, so only an update that paints the whole
-        screen serves the screenshot. The pending ledger records the case
-        this rule cannot tell apart.],
+        screen serves the screenshot. #adr(6) records the case this rule
+        cannot tell apart.],
     )
 
     *Drop.* When the server or network ends the session, waiting callers get
@@ -316,13 +319,6 @@
     pending-entry(title: "Unicode clipboard", kind: "ruling", since: "2026-12-19")[
       RFB cut text is Latin-1. The Extended Clipboard extension carries UTF-8;
       undecided whether agents need it enough to add.
-    ],
-    pending-entry(title: "Ordering a screenshot after a still-screen wait", kind: "ruling", since: "2026-12-20")[
-      While a wait's request is outstanding, a whole-screen answer to it
-      that was already on its way can serve a screenshot and miss input from
-      the last few milliseconds (#adr(4)). The Fence extension would order
-      the answers on servers that support it, such as TigerVNC; undecided
-      whether the case matters enough to add it.
     ],
     pending-entry(title: "Incremental screenshots", kind: "ruling", since: "2026-12-19")[
       Every screenshot asks for the whole screen, about 45 ms at 1920 by 1080

@@ -148,8 +148,11 @@ pub fn info(desktop: Desktop) -> Result(Info, Error) {
   |> result.map(fn(info) { Info(info.width, info.height, info.name) })
 }
 
-/// A full picture of the screen as it is after every input sent before this
-/// call. Each screenshot asks the server for the whole screen.
+/// A full picture of the screen. Each call asks the server for the whole
+/// screen, after every input sent before it, and waits until as many pixels as
+/// the screen has were painted since. In one rare case input from the last few
+/// milliseconds can be missing: when a late answer to an older request repaints
+/// the whole screen, which the protocol does not let a client tell apart.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
   call(desktop, session.TakeCapture)
   |> result.map(fn(capture) {

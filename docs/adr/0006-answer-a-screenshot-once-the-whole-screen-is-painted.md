@@ -8,3 +8,4 @@
 - A server may send the screen in several updates; the screenshot waits for all of them.
 - Cost: a resize takes one more request. A server that answers a full request with less than the whole screen, against RFC 6143, no longer serves a screenshot, which then ends in `Timeout`. TigerVNC and x11vnc send it whole.
 - Known limit, as in ADR 4: RFB does not tie an update to its request. Late pixels that repaint as much as the whole screen, or enough to complete the count before the last part of an answer sent in several updates, still count.
+- Decided 2026-12-23: this limit is stated where `screenshot` is documented, and waldo does not add the Fence extension (pseudo-encoding -312) to close it. The case is rare, and x11vnc does not support Fence.

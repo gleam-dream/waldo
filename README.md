@@ -65,7 +65,7 @@ A point on the shrunk copy maps back to the screen by the ratio of the two
 sizes. Call `wait_until_still` between an action and the screenshot so the
 picture is less likely to catch the action half drawn. `Still` means only
 that nothing was drawn for the quiet period, and `KeptChanging` means the
-limit passed first; either way the screenshot that follows is current.
+limit passed first; either way the screenshot that follows is a new one.
 
 ## Logging in
 
