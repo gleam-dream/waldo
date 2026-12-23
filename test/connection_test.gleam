@@ -2,16 +2,19 @@
 //// servers.
 
 import gleam/bit_array
-import gleam/erlang/process
+import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
+import gleam/string
 import scripted.{Await, Closed, Drop, Outlive, Receive, Send, StartTls, Tell}
 import waldo
 import waldo/config.{Config, Required, Unverified}
 import waldo/error
 import waldo/event
+import waldo/internal/handshake
 import waldo/internal/protocol/wire
+import waldo/internal/session
 import waldo/key
 
 const old = <<255, 0, 0, 0>>
@@ -577,6 +580,35 @@ pub fn a_login_process_that_dies_is_followed_by_another_login_test() {
   // The connection itself lived on, with its subscribers.
   assert process.receive(events, 5000) == Ok(event.Reconnected)
   assert screen_colour(desktop) == <<0, 255, 0>>
+}
+
+@external(erlang, "erlang", "element")
+fn element(index: Int, desktop: waldo.Desktop) -> Subject(session.Message)
+
+/// The moment between telling a result and handing the socket over is too
+/// short to hit, so the test tells the result in the login process's place.
+pub fn a_login_process_killed_before_the_hand_over_test() {
+  let closed = process.new_subject()
+  let #(desktop, connection) = logging_in_again([Closed], [])
+  let login = login_process(connection)
+  let other =
+    scripted.config([
+      list.append(scripted.version("008"), [
+        Send(<<1, 1>>),
+        Receive(<<1>>),
+        Send(<<0:32>>),
+        Receive(<<1>>),
+        Send(scripted.server_init),
+        Closed,
+        Tell(closed),
+      ]),
+    ])
+  let assert Ok(logged_in) = handshake.run(other)
+  process.send(element(2, desktop), session.LoggedIn(login, Ok(logged_in)))
+  process.kill(login)
+  assert process.receive(closed, 1000) == Ok(Nil)
+  let assert Error(error.Disconnected(reason)) = waldo.info(desktop)
+  assert string.ends_with(reason, "the login process exited")
 }
 
 pub fn a_login_that_ends_after_a_close_leaves_no_socket_test() {
