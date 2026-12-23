@@ -1184,5 +1184,6 @@ pub fn describe_error(error: Error) -> String {
     error.NotSupported(feature) -> "not supported: " <> feature
     error.ResizeRefused(reason) -> "resize refused: " <> reason
     error.InvalidChord(reason) -> "invalid key chord: " <> reason
+    error.CannotType(character) -> "no key types " <> string.inspect(character)
   }
 }

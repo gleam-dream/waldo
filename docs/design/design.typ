@@ -204,6 +204,10 @@
         [Every operation returns within the handle's timeout;
           `wait_until_still` within its own limit plus that timeout.],
         [An unparseable chord returns `InvalidChord` and sends nothing.],
+        [A text with a character that no key types returns `CannotType` and
+          sends nothing.],
+        [Two keys are equal exactly when the server receives the same number,
+          and a number that is no keysym cannot become a key.],
         [A screen that keeps changing past the limit is an answer
           (`KeptChanging`), not an error.],
         [The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib, crypto

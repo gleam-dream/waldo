@@ -46,7 +46,7 @@ pub fn tour(config: Config) -> Result(BitArray, Error) {
 | Look      | `screenshot` (RGBA `Image`), `image.to_png`, `image.crop`, `image.pixel`, `info`                     |
 | Settle    | `wait_until_still`: the screen drew nothing for a quiet period, or `KeptChanging` at the limit       |
 | Pointer   | `move`, `click`, `double_click`, `right_click`, `click_with`, `drag`, `scroll`, hold/release buttons |
-| Keyboard  | `type_text` (any Unicode text), `press("ctrl+shift+t")`, `press_keys`, `key_down`, `key_up`          |
+| Keyboard  | `type_text` (Unicode text), `press("ctrl+shift+t")`, `press_keys`, `key_down`, `key_up`          |
 | Clipboard | `set_clipboard`, `clipboard`, and `ClipboardChanged` events                                          |
 | Desktop   | `resize` (servers with ExtendedDesktopSize), `Resized` and `Renamed` events, `Bell`                  |
 

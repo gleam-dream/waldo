@@ -273,7 +273,8 @@ fn sends(
     ])
   let assert Ok(desktop) = waldo.connect(config)
   let assert Ok(Nil) = call(desktop)
-  let assert Ok(Nil) = waldo.key_down(desktop, key.Keysym(0x7a))
+  let assert Ok(letter_z) = key.character("z")
+  let assert Ok(Nil) = waldo.key_down(desktop, letter_z)
   assert process.receive(sent, 5000) == Ok(Nil)
   waldo.close(desktop)
 }
@@ -306,7 +307,8 @@ pub fn a_held_button_stays_down_while_the_pointer_moves_test() {
 }
 
 pub fn keys_release_in_reverse_order_test() {
-  let control = key.keysym(key.Control)
+  let control = key.keysym(key.control)
+  let assert Ok(letter_c) = key.character("c")
   let chord = [
     wire.key_event(True, control),
     wire.key_event(True, 0x63),
@@ -314,8 +316,8 @@ pub fn keys_release_in_reverse_order_test() {
     wire.key_event(False, control),
   ]
   sends(chord, waldo.press(_, "ctrl+c"))
-  sends(chord, waldo.press_keys(_, [key.Control, key.Keysym(0x63)]))
-  sends([wire.key_event(False, control)], waldo.key_up(_, key.Control))
+  sends(chord, waldo.press_keys(_, [key.control, letter_c]))
+  sends([wire.key_event(False, control)], waldo.key_up(_, key.control))
 }
 
 /// A character that no key types is refused before anything is sent.
@@ -329,7 +331,7 @@ pub fn text_that_cannot_be_typed_sends_nothing_test() {
       ]),
     ])
   let assert Ok(desktop) = waldo.connect(config)
-  let assert Error(_) = waldo.type_text(desktop, "a\u{1}b")
+  assert waldo.type_text(desktop, "a\u{1}b") == Error(error.CannotType("\u{1}"))
   let assert Ok(Nil) = waldo.move(desktop, 1, 1)
   assert process.receive(next, 5000) == Ok(Nil)
   waldo.close(desktop)
@@ -341,7 +343,7 @@ pub fn a_line_end_is_one_enter_test() {
       [wire.key_event(True, keysym), wire.key_event(False, keysym)]
     })
   }
-  let enter = key.keysym(key.Enter)
+  let enter = key.keysym(key.enter)
   sends(typed([0x61, enter, 0x62]), waldo.type_text(_, "a\r\nb"))
   sends(typed([0x61, enter, 0x62]), waldo.type_text(_, "a\nb"))
   sends(typed([enter, enter]), waldo.type_text(_, "\r\r"))
