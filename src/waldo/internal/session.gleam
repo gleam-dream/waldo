@@ -20,6 +20,7 @@ import waldo/internal/native.{type Inflater, type Socket}
 import waldo/internal/protocol/decode
 import waldo/internal/protocol/framebuffer.{type Framebuffer}
 import waldo/internal/protocol/wire.{type Parse, Invalid, NeedMore, Parsed}
+import waldo/key
 
 pub type Message {
   FromSocket(native.SocketEvent)
@@ -1125,6 +1126,10 @@ pub fn describe_error(error: Error) -> String {
     error.Disconnected(reason) -> "disconnected: " <> reason
     error.NotSupported(feature) -> "not supported: " <> feature
     error.ResizeRefused(reason) -> "resize refused: " <> reason
-    error.InvalidChord(reason) -> "invalid key chord: " <> reason
+    error.InvalidChord(key.EmptyChord) -> "invalid key chord: a key is missing"
+    error.InvalidChord(key.UnknownKey(name)) ->
+      "invalid key chord: unknown key " <> string.inspect(name)
+    error.CannotType(character) ->
+      "no key for the control character " <> string.inspect(character)
   }
 }

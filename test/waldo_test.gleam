@@ -2,6 +2,8 @@ import gleam/bit_array
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
+import gleam/string
 import gleeunit
 import waldo
 import waldo/config.{
@@ -266,37 +268,158 @@ pub fn framebuffer_resize_keeps_overlap_test() {
 
 // --- Keys ------------------------------------------------------------------
 
-pub fn character_keysyms_test() {
-  assert key.character_keysym("a") == 0x61
-  assert key.character_keysym("é") == 0xe9
-  assert key.character_keysym("€") == 0x010020ac
-  assert key.character_keysym("\n") == 0xff0d
+pub fn text_becomes_keys_test() {
+  let keysyms = fn(text) {
+    key.text(text) |> result.map(list.map(_, key.keysym))
+  }
+  assert keysyms("aé€\n") == Ok([0x61, 0xe9, 0x010020ac, 0xff0d])
+  assert keysyms("") == Ok([])
+  // Characters up to U+00FF are their own number.
+  assert keysyms("\u{a0}\u{ff}\u{100}") == Ok([0xa0, 0xff, 0x01000100])
+  // A Windows line end is one Enter; an accent of its own is a key of its own.
+  assert keysyms("\r\n\r\t") == Ok([0xff0d, 0xff0d, 0xff09])
+  assert keysyms("e\u{301}") == Ok([0x65, 0x01000301])
+  // Whether the server can type these is not known here.
+  assert keysyms("👍\u{200b}") == Ok([0x0101f44d, 0x0100200b])
+  assert key.text("a\u{1}b\u{2}") == Error("\u{1}")
 }
 
 pub fn parse_chords_test() {
-  assert key.parse("ctrl+shift+t")
-    == Ok([key.Control, key.Shift, key.Keysym(0x74)])
-  assert key.parse("Cmd+C") == Ok([key.Super, key.Keysym(0x43)])
-  assert key.parse("alt+F4") == Ok([key.Alt, key.Keysym(0xffc1)])
-  assert key.parse("ctrl+plus") == Ok([key.Control, key.Keysym(0x2b)])
-  assert key.parse("+") == Ok([key.Keysym(0x2b)])
-  assert key.parse("f") == Ok([key.Keysym(0x66)])
-  let assert Error(_) = key.parse("ctrl+banana")
+  let assert Ok(t) = key.character("t")
+  let assert Ok(upper_c) = key.character("C")
+  let assert Ok(plus) = key.character("+")
+  let assert Ok(f) = key.character("f")
+  assert key.parse("ctrl+shift+t") == Ok([key.control, key.shift, t])
+  assert key.parse("Cmd+C") == Ok([key.super, upper_c])
+  assert key.parse("alt+F4") == Ok([key.alt, key.f4])
+  assert key.parse("ctrl+plus") == Ok([key.control, plus])
+  assert key.parse("+") == Ok([plus])
+  assert key.parse("f") == Ok([f])
+  // The order written is the order pressed.
+  let assert Ok(c) = key.character("c")
+  assert key.parse("c+ctrl") == Ok([c, key.control])
 }
 
-pub fn a_function_key_exists_from_1_to_35_test() {
-  assert key.function(1) == Ok(key.Keysym(0xffbe))
-  assert key.function(12) == Ok(key.Keysym(0xffc9))
-  assert key.function(35) == Ok(key.Keysym(0xffe0))
-  assert key.function(0) == Error(Nil)
-  assert key.function(36) == Error(Nil)
+/// `+` separates the keys and is a key itself.
+pub fn a_plus_at_the_end_of_a_chord_is_a_key_test() {
+  let assert Ok(plus) = key.character("+")
+  assert key.parse("ctrl++") == Ok([key.control, plus])
+  assert key.parse(" ctrl + + ") == Ok([key.control, plus])
+}
+
+pub fn a_chord_that_names_no_key_says_why_test() {
+  assert key.parse("ctrl+ Banana") == Error(key.UnknownKey("Banana"))
+  assert key.parse("F0") == Error(key.UnknownKey("F0"))
+  assert key.parse("F36") == Error(key.UnknownKey("F36"))
+  list.each(["", "  ", "ctrl+", "+ctrl", "ctrl++c", "++"], fn(chord) {
+    assert key.parse(chord) == Error(key.EmptyChord)
+  })
+}
+
+/// The numbers are those of X11's keysymdef.h.
+pub fn every_named_key_has_its_number_test() {
+  [
+    #(key.enter, ["enter", "return"], 0xff0d),
+    #(key.tab, ["tab"], 0xff09),
+    #(key.escape, ["escape", "esc"], 0xff1b),
+    #(key.backspace, ["backspace"], 0xff08),
+    #(key.delete, ["delete", "del"], 0xffff),
+    #(key.insert, ["insert", "ins"], 0xff63),
+    #(key.space, ["space"], 0x20),
+    #(key.home, ["home"], 0xff50),
+    #(key.end, ["end"], 0xff57),
+    #(key.page_up, ["pageup", "pgup"], 0xff55),
+    #(key.page_down, ["pagedown", "pgdn"], 0xff56),
+    #(key.up, ["up"], 0xff52),
+    #(key.down, ["down"], 0xff54),
+    #(key.left, ["left"], 0xff51),
+    #(key.right, ["right"], 0xff53),
+    #(key.shift, ["shift"], 0xffe1),
+    #(key.control, ["control", "ctrl"], 0xffe3),
+    #(key.alt, ["alt", "option", "opt"], 0xffe9),
+    #(key.super, ["super", "win", "windows", "cmd", "command"], 0xffeb),
+    #(key.meta, ["meta"], 0xffe7),
+    #(key.caps_lock, ["capslock"], 0xffe5),
+    #(key.print_screen, ["printscreen", "print"], 0xff61),
+    #(key.menu, ["menu"], 0xff67),
+    #(key.f1, ["f1"], 0xffbe),
+    #(key.f2, ["f2"], 0xffbf),
+    #(key.f3, ["f3"], 0xffc0),
+    #(key.f4, ["f4"], 0xffc1),
+    #(key.f5, ["f5"], 0xffc2),
+    #(key.f6, ["f6"], 0xffc3),
+    #(key.f7, ["f7"], 0xffc4),
+    #(key.f8, ["f8"], 0xffc5),
+    #(key.f9, ["f9"], 0xffc6),
+    #(key.f10, ["f10"], 0xffc7),
+    #(key.f11, ["f11"], 0xffc8),
+    #(key.f12, ["f12"], 0xffc9),
+  ]
+  |> list.each(fn(row) {
+    let #(named, names, number) = row
+    assert key.keysym(named) == number
+    list.each(names, fn(name) {
+      assert key.parse(name) == Ok([named])
+      assert key.parse(string.uppercase(name)) == Ok([named])
+    })
+  })
+}
+
+/// Few keyboards have these, so they have no constants.
+pub fn a_chord_can_name_the_keys_f13_to_f35_test() {
+  let keysyms =
+    list.map(["F13", "f24", "F35"], fn(name) {
+      key.parse(name) |> result.map(list.map(_, key.keysym))
+    })
+  assert keysyms == [Ok([0xffca]), Ok([0xffd5]), Ok([0xffe0])]
 }
 
 pub fn a_character_key_is_one_character_test() {
-  assert key.character("é") == Ok(key.Keysym(0xe9))
-  assert key.character("\n") == Ok(key.Keysym(key.keysym(key.Enter)))
+  assert key.character("é") |> result.map(key.keysym) == Ok(0xe9)
   assert key.character("") == Error(Nil)
   assert key.character("ab") == Error(Nil)
+  assert key.character("\r\n") == Error(Nil)
+  assert key.character("e\u{301}") == Error(Nil)
+}
+
+/// However a key is made, it is the same value.
+pub fn one_key_is_one_value_test() {
+  assert key.character("\n") == Ok(key.enter)
+  assert key.character("\r") == Ok(key.enter)
+  assert key.character("\t") == Ok(key.tab)
+  assert key.character("\u{8}") == Ok(key.backspace)
+  assert key.character("\u{1b}") == Ok(key.escape)
+  assert key.character("\u{7f}") == Ok(key.delete)
+  assert key.character(" ") == Ok(key.space)
+  assert key.from_keysym(0xff0d) == Ok(key.enter)
+  assert key.from_keysym(0x61) == key.character("a")
+  assert key.from_keysym(0x010020ac) == key.character("€")
+}
+
+pub fn a_control_character_without_a_key_is_refused_test() {
+  list.each([0x00, 0x01, 0x07, 0x0b, 0x1f, 0x80, 0x9f], fn(value) {
+    let assert Ok(codepoint) = string.utf_codepoint(value)
+    assert key.character(string.from_utf_codepoints([codepoint])) == Error(Nil)
+  })
+}
+
+/// The ranges are checked, not whether X11 names a key there.
+pub fn a_number_outside_the_keysym_ranges_is_refused_test() {
+  let refused = [
+    -1, 0, 0x1f, 0x7f, 0x9f, 0x10000, 0xffffff, 0x01000000, 0x010000ff,
+    0x0100d800, 0x0100dfff, 0x01110000, 0x01ffffff, 0x02000000, 0x0fffffff,
+    0x20000000,
+  ]
+  list.each(refused, fn(value) {
+    assert key.from_keysym(value) == Error(Nil)
+  })
+  let accepted = [
+    0x20, 0x7e, 0xa0, 0xffff, 0x01000100, 0x0100d7ff, 0x0100e000, 0x0110ffff,
+    0x10000000, 0x1008ff13, 0x1fffffff,
+  ]
+  list.each(accepted, fn(value) {
+    assert key.from_keysym(value) |> result.map(key.keysym) == Ok(value)
+  })
 }
 
 // --- Security choice -------------------------------------------------------

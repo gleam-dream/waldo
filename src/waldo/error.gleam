@@ -1,5 +1,7 @@
 //// Why an operation failed.
 
+import waldo/key
+
 pub type Error {
   /// The TCP connection or the TLS upgrade failed.
   ConnectionFailed(reason: String)
@@ -23,5 +25,8 @@ pub type Error {
   /// The server refused to change the desktop size.
   ResizeRefused(reason: String)
   /// A key chord could not be parsed; nothing was sent.
-  InvalidChord(reason: String)
+  InvalidChord(reason: key.ChordError)
+  /// The text holds this control character, which has no key; nothing was sent.
+  /// Any other character is sent, whether or not the server can type it.
+  CannotType(character: String)
 }
