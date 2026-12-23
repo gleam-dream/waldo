@@ -309,15 +309,15 @@ pub fn still_verdict_test() {
 fn serve_split_update(before: Int, between: Int) -> Int
 
 pub fn a_rectangle_restarts_the_quiet_period_before_its_update_ends_test() {
-  // The first rectangle lands 200 ms into a 400 ms quiet period and the
-  // second 300 ms after it, so the screen is never quiet for 400 ms before
-  // the update ends.
-  let port = serve_split_update(200, 300)
+  // The first rectangle lands 700 ms into a 1200 ms quiet period and the
+  // second 700 ms after it, so the screen is never quiet for 1200 ms before
+  // the update ends. Either may be 500 ms late on a busy machine.
+  let port = serve_split_update(700, 700)
   let assert Ok(desktop) =
     waldo.connect(Config(..config.new("127.0.0.1"), port:))
   let start = native.monotonic_ms()
-  assert waldo.wait_until_still(desktop, 400, 5000) == Ok(waldo.Still)
-  assert native.monotonic_ms() - start >= 800
+  assert waldo.wait_until_still(desktop, 1200, 4500) == Ok(waldo.Still)
+  assert native.monotonic_ms() - start >= 2600
   waldo.close(desktop)
 }
 
