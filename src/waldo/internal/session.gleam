@@ -767,9 +767,13 @@ fn rectangle(
       })
     _ if encoding == wire.encoding_copy_rect ->
       parsed(decode.copy_rect(body), fn(source, rest) {
-        let framebuffer =
+        case
           framebuffer.copy(state.framebuffer, source.0, source.1, x, y, w, h)
-        Ok(#(State(..state, framebuffer:), rest, False))
+        {
+          Ok(framebuffer) -> Ok(#(State(..state, framebuffer:), rest, False))
+          Error(Nil) ->
+            Error(error.ProtocolViolation("CopyRect from outside the screen"))
+        }
       })
     _ if encoding == wire.encoding_rre ->
       parsed(decode.rre(body, w, h), fn(pixels, rest) {

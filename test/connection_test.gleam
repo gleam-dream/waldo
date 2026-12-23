@@ -360,6 +360,26 @@ pub fn each_compressed_encoding_keeps_one_stream_test() {
 @external(erlang, "scripted_ffi", "halves")
 fn halves(data: BitArray) -> #(BitArray, BitArray)
 
+pub fn a_copy_from_outside_the_screen_ends_the_connection_test() {
+  let copy_from = fn(x, y) {
+    let copy = <<0:32, 2:16, 2:16, 1:32, x:16, y:16>>
+    let config =
+      scripted.config([
+        list.append(first_screen(), [
+          Await(scripted.full_request),
+          Send(scripted.update([scripted.square(4, old), copy])),
+        ]),
+      ])
+    let assert Ok(desktop) = waldo.connect(config)
+    waldo.screenshot(desktop)
+  }
+  let refused =
+    Error(error.ProtocolViolation("CopyRect from outside the screen"))
+  let assert Ok(_) = copy_from(2, 2)
+  assert copy_from(3, 0) == refused
+  assert copy_from(0, 3) == refused
+}
+
 // --- Names ------------------------------------------------------------------
 
 pub fn a_new_desktop_name_test() {
