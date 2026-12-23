@@ -135,6 +135,10 @@ pub fn with_timeout(desktop: Desktop, timeout: Int) -> Desktop {
 
 /// Logs out and closes the connection. Closing a closed connection does
 /// nothing.
+///
+/// What was sent before still goes out first. If the server has stopped
+/// reading, that can take longer than the operation timeout: `close` then
+/// returns, and the connection ends later by itself, within minutes.
 pub fn close(desktop: Desktop) -> Nil {
   let _ = call(desktop, session.Close)
   Nil

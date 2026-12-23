@@ -38,6 +38,10 @@ pub fn connect(
 @external(erlang, "waldo_ffi", "send")
 pub fn send(socket: Socket, data: BitArray) -> Result(Nil, String)
 
+/// Bytes sent that the network has not taken yet.
+@external(erlang, "waldo_ffi", "unsent")
+pub fn unsent(socket: Socket) -> Int
+
 /// Lets a send fail after `timeout` milliseconds, and `close` drop what is
 /// unsent instead of waiting for it.
 @external(erlang, "waldo_ffi", "limit_sends")
@@ -53,6 +57,18 @@ pub fn recv(
   length: Int,
   timeout: Int,
 ) -> Result(BitArray, SocketError)
+
+/// Stops the socket's messages, and answers the data of those not yet handled.
+@external(erlang, "waldo_ffi", "pause")
+pub fn pause(socket: Socket) -> BitArray
+
+/// The next bytes of a paused socket, however many there are.
+@external(erlang, "waldo_ffi", "read")
+pub fn read(socket: Socket, timeout: Int) -> Result(BitArray, SocketError)
+
+/// Ends a pause. `data`, read meanwhile, becomes the socket's next message.
+@external(erlang, "waldo_ffi", "resume")
+pub fn resume(socket: Socket, data: BitArray) -> Result(Nil, String)
 
 @external(erlang, "waldo_ffi", "activate")
 pub fn activate(socket: Socket) -> Result(Nil, String)
