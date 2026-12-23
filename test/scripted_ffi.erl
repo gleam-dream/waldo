@@ -1,6 +1,6 @@
 %% Runs the scripts of `scripted.gleam`: one connection each, in order.
 -module(scripted_ffi).
--export([serve/1, decrypt/2]).
+-export([serve/1, decrypt/2, await_waiting/1]).
 
 serve(Scripts) ->
     {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
@@ -77,3 +77,10 @@ tls_options(true) ->
 
 decrypt(Key, Data) ->
     crypto:crypto_one_time(aes_128_ecb, Key, Data, [{encrypt, false}, {padding, none}]).
+
+await_waiting(Pid) ->
+    case process_info(Pid, status) of
+        {status, waiting} -> nil;
+        undefined -> nil;
+        _ -> erlang:yield(), await_waiting(Pid)
+    end.
