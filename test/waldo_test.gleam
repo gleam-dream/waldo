@@ -272,6 +272,11 @@ pub fn function_keysyms_test() {
   assert key.keysym(key.F(12)) == 0xffc9
 }
 
+pub fn a_key_that_does_not_exist_is_no_other_key_test() {
+  assert key.keysym(key.F(40)) != key.keysym(key.F(35))
+  assert key.keysym(key.Character("ab")) != key.keysym(key.Character("a"))
+}
+
 // --- Security choice -------------------------------------------------------
 
 pub fn choose_types_prefers_vencrypt_when_opportunistic_test() {
