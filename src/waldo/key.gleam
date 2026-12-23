@@ -171,9 +171,10 @@ pub type ChordError {
 /// `"Enter"` into its keys, in the order written. `waldo.press` presses them
 /// in that order, so write modifiers first.
 ///
-/// Names are case-insensitive, and the function keys go up to `"F35"`. Any
-/// single character names itself; `+` can also be written `"plus"`, and
-/// `"ctrl++"` is Control with `+`.
+/// Names are case-insensitive, and the function keys go up to `"F35"`. A single
+/// character names itself. Spaces, tabs and line ends around a name are ignored,
+/// so write those keys as `"space"`, `"tab"` and `"enter"`. `+` can also be
+/// written `"plus"`, and `"ctrl++"` is Control with `+`.
 ///
 /// A letter keeps its case: `"Cmd+C"` holds an upper-case C, which a server can
 /// take as pressed with Shift.

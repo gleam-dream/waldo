@@ -207,8 +207,9 @@
           `wait_until_still` within its own limit plus that timeout.],
         [An unparseable chord returns `InvalidChord` and sends nothing.],
         [A text with a control character that has no key returns `CannotType`
-          and sends nothing. Any other character is sent; a server may ignore
-          one it has no key for, which waldo cannot know.],
+          and sends nothing. Any other character is sent, and a line end, also
+          one of two characters, is one Enter. A server may ignore a character
+          it has no key for, which waldo cannot know.],
         [Two keys are equal exactly when the server receives the same number,
           and a number outside the keysym ranges cannot become a key.],
         [A screen that keeps changing past the limit is an answer
