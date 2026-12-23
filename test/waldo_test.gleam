@@ -249,11 +249,9 @@ pub fn framebuffer_resize_keeps_overlap_test() {
 
 // --- Keys ------------------------------------------------------------------
 
-pub fn character_keysyms_test() {
-  assert key.character_keysym("a") == 0x61
-  assert key.character_keysym("é") == 0xe9
-  assert key.character_keysym("€") == 0x010020ac
-  assert key.character_keysym("\n") == 0xff0d
+pub fn text_keysyms_test() {
+  assert key.text_keysyms("aé€\n") == [0x61, 0xe9, 0x010020ac, 0xff0d]
+  assert key.text_keysyms("") == []
 }
 
 pub fn parse_chords_test() {

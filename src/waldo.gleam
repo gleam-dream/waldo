@@ -299,11 +299,8 @@ fn button_mask(button: Button) -> Int {
 /// `"\r"`) presses Enter once and a tab presses Tab.
 pub fn type_text(desktop: Desktop, text: String) -> Result(Nil, Error) {
   let steps =
-    key.characters(text)
-    |> list.flat_map(fn(character) {
-      let keysym = key.character_keysym(character)
-      [KeyDown(keysym), KeyUp(keysym)]
-    })
+    key.text_keysyms(text)
+    |> list.flat_map(fn(keysym) { [KeyDown(keysym), KeyUp(keysym)] })
   perform(desktop, steps)
 }
 

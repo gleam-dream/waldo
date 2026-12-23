@@ -38,10 +38,10 @@ pub type Key {
 
 /// The key of one character as typed, such as `"a"`, `"A"`, `"é"` or `"€"`.
 /// Servers apply Shift themselves for upper-case letters and symbols. An error
-/// unless `text` is exactly one code point.
+/// unless `text` is exactly one code point or line end.
 pub fn character(text: String) -> Result(Key, Nil) {
-  case string.to_utf_codepoints(text) {
-    [_] -> Ok(Keysym(character_keysym(text)))
+  case text_keysyms(text) {
+    [keysym] -> Ok(Keysym(keysym))
     _ -> Error(Nil)
   }
 }
@@ -84,23 +84,24 @@ pub fn keysym(key: Key) -> Int {
   }
 }
 
-/// The keysym for the first code point of `text`: Latin-1 code points map
-/// to themselves, line feed and tab to Enter and Tab, and every other code
-/// point to the Unicode keysym range.
-pub fn character_keysym(text: String) -> Int {
-  case string.to_utf_codepoints(text) {
-    [codepoint, ..] ->
-      case string.utf_codepoint_to_int(codepoint) {
-        0x0a | 0x0d -> keysym(Enter)
-        0x09 -> keysym(Tab)
-        0x08 -> keysym(Backspace)
-        0x1b -> keysym(Escape)
-        value if value >= 0x20 && value <= 0x7e -> value
-        value if value >= 0xa0 && value <= 0xff -> value
-        value -> 0x01000000 + value
-      }
-    [] -> 0
-  }
+/// The keysyms that type `text`, one per code point: Latin-1 code points map to
+/// themselves, a line end (`"\n"`, `"\r\n"` or `"\r"`) to Enter, a tab to Tab,
+/// and every other code point to the Unicode keysym range.
+@internal
+pub fn text_keysyms(text: String) -> List(Int) {
+  string.replace(text, "\r\n", "\n")
+  |> string.to_utf_codepoints
+  |> list.map(fn(codepoint) {
+    case string.utf_codepoint_to_int(codepoint) {
+      0x0a | 0x0d -> keysym(Enter)
+      0x09 -> keysym(Tab)
+      0x08 -> keysym(Backspace)
+      0x1b -> keysym(Escape)
+      value if value >= 0x20 && value <= 0x7e -> value
+      value if value >= 0xa0 && value <= 0xff -> value
+      value -> 0x01000000 + value
+    }
+  })
 }
 
 /// Parses a chord such as `"ctrl+shift+t"`, `"cmd+c"`, `"alt+F4"` or
@@ -152,12 +153,4 @@ fn named(name: String) -> Result(Key, Nil) {
       |> result.lazy_or(fn() { character(string.trim(name)) })
     _ -> character(string.trim(name))
   }
-}
-
-/// `text` split into code points, each as a one-character string, the way
-/// typing sends it. A Windows line end is one line feed.
-pub fn characters(text: String) -> List(String) {
-  string.replace(text, "\r\n", "\n")
-  |> string.to_utf_codepoints
-  |> list.map(fn(codepoint) { string.from_utf_codepoints([codepoint]) })
 }
