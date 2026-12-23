@@ -120,8 +120,8 @@
     all within the connect timeout. It sets a 32-bit true-colour pixel format,
     lists its encodings (ZRLE first) and asks for the whole screen.
 
-    *Look.* `screenshot` asks for the whole screen and waits for an update
-    with pixels. Some servers answer a full request with a
+    *Look.* `screenshot` asks for the whole screen and waits until all of it
+    was painted (#adr(6)). Some servers answer a full request with a
     #term("term-pixel-less-update") first; the connection then asks again
     with an incremental request, at once for servers known to need it
     (#adr(3)). The reply is plain 8-bit RGBA, which `image.to_png` encodes
@@ -246,9 +246,10 @@
         [Captures that arrive while a request is in flight are served by the
           next request, never by the one already sent.],
         [A capture never waits on a request sent for a still-screen wait: it
-          sends its own full request at once, and while that wait's request
-          is outstanding only an update that paints the whole screen and
-          began after the capture asked serves it.],
+          sends its own full request at once.],
+        [A full request is answered once as many pixels as the screen has were
+          painted by updates that began after it (#adr(6)). If the screen
+          changes size first, the connection asks again for the new size.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
         [On a drop every waiting caller is answered before the session state
