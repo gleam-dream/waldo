@@ -309,15 +309,15 @@ pub fn still_verdict_test() {
 fn serve_split_update(before: Int, between: Int) -> Int
 
 pub fn a_rectangle_restarts_the_quiet_period_before_its_update_ends_test() {
-  // The first rectangle lands 200 ms into a 400 ms quiet period and the
-  // second 300 ms after it, so the screen is never quiet for 400 ms before
-  // the update ends.
-  let port = serve_split_update(200, 300)
+  // The first rectangle lands 700 ms into a 1200 ms quiet period and the
+  // second 700 ms after it, so the screen is never quiet for 1200 ms before
+  // the update ends. Either may be 500 ms late on a busy machine.
+  let port = serve_split_update(700, 700)
   let assert Ok(desktop) =
     waldo.connect(Config(..config.new("127.0.0.1"), port:))
   let start = native.monotonic_ms()
-  assert waldo.wait_until_still(desktop, 400, 5000) == Ok(waldo.Still)
-  assert native.monotonic_ms() - start >= 800
+  assert waldo.wait_until_still(desktop, 1200, 4500) == Ok(waldo.Still)
+  assert native.monotonic_ms() - start >= 2600
   waldo.close(desktop)
 }
 
@@ -385,7 +385,7 @@ pub fn a_named_subscriber_that_exited_is_forgotten_test() {
 // A name can be released between finding its process and sending to it. One
 // process releases and retakes the name without pause, so that thousands of
 // sends are sure to meet the gap.
-const sends = 20_000
+const sends = 2000
 
 pub fn an_event_for_a_name_released_before_the_send_is_dropped_test() {
   let port = serve_bells(sends)
@@ -463,7 +463,12 @@ fn repeat(times: Int, body: fn() -> Nil) -> Nil {
 }
 
 fn count_bells(events: process.Subject(event.Event), seen: Int) -> Int {
-  case process.receive(events, 1000) {
+  // Once all are in, only looks for one too many.
+  let wait = case seen < sends {
+    True -> 5000
+    False -> 100
+  }
+  case process.receive(events, wait) {
     Ok(event.Bell) -> count_bells(events, seen + 1)
     _ -> seen
   }

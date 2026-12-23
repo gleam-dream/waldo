@@ -1,0 +1,245 @@
+//// Every way to log in, against scripted servers.
+
+import gleam/bit_array
+import gleam/erlang/process.{type Subject}
+import gleam/list
+import scripted.{type Step, Check, Receive, Send, StartTls, Tell}
+import waldo
+import waldo/config.{
+  type Config, Account, Config, NoCredentials, Password, Required,
+  SystemCertificates, Unverified,
+}
+import waldo/error
+import waldo/internal/handshake
+import waldo/internal/native
+
+const accepted = <<0:32>>
+
+const account = Account("ann", "secret")
+
+/// Logs in through `security`, sent after the version exchange, and checks
+/// that both sides reached the end.
+fn logs_in(
+  minor: String,
+  security: List(Step),
+  change: fn(Config) -> Config,
+) -> Nil {
+  let done = process.new_subject()
+  let assert Ok(desktop) = waldo.connect(change(script(minor, security, done)))
+  let assert Ok(Nil) = process.receive(done, 5000)
+  let assert Ok(info) = waldo.info(desktop)
+  assert info == waldo.Info(4, 4, "test")
+  waldo.close(desktop)
+}
+
+fn script(minor: String, security: List(Step), done: Subject(Nil)) -> Config {
+  scripted.config([
+    list.flatten([
+      scripted.version(minor),
+      security,
+      scripted.enter(),
+      [Tell(done)],
+    ]),
+  ])
+}
+
+fn with(credentials: config.Credentials) -> fn(Config) -> Config {
+  fn(config) { Config(..config, credentials:) }
+}
+
+/// Agrees on VeNCrypt 0.2 and `subtype`, the only one offered.
+fn vencrypt(subtype: Int) -> List(Step) {
+  [
+    Send(<<1, 19>>),
+    Receive(<<19>>),
+    Send(<<0, 2>>),
+    Receive(<<0, 2>>),
+    Send(<<0>>),
+    Send(<<1, subtype:32>>),
+    Receive(<<subtype:32>>),
+  ]
+}
+
+fn vnc_login(password: String) -> List(Step) {
+  let challenge = <<1:64, 2:64>>
+  [
+    Send(challenge),
+    Receive(handshake.vnc_response(password, challenge)),
+    Send(accepted),
+  ]
+}
+
+fn plain_login(username: String, password: String) -> List(Step) {
+  let username = bit_array.from_string(username)
+  let password = bit_array.from_string(password)
+  [
+    Receive(<<
+      bit_array.byte_size(username):32,
+      bit_array.byte_size(password):32,
+      username:bits,
+      password:bits,
+    >>),
+    Send(accepted),
+  ]
+}
+
+// --- Plain security types ---------------------------------------------------
+
+pub fn none_has_a_result_only_from_rfb_38_test() {
+  logs_in("003", [Send(<<1:32>>)], with(NoCredentials))
+  logs_in("007", [Send(<<1, 1>>), Receive(<<1>>)], with(NoCredentials))
+  logs_in(
+    "008",
+    [Send(<<1, 1>>), Receive(<<1>>), Send(accepted)],
+    with(NoCredentials),
+  )
+}
+
+pub fn vnc_password_test() {
+  logs_in("003", [Send(<<2:32>>), ..vnc_login("pw")], with(Password("pw")))
+  logs_in(
+    "008",
+    [Send(<<1, 2>>), Receive(<<2>>), ..vnc_login("secret")],
+    with(account),
+  )
+}
+
+pub fn a_server_chosen_type_that_does_not_fit_is_refused_test() {
+  let config =
+    scripted.config([list.append(scripted.version("003"), [Send(<<2:32>>)])])
+  assert waldo.connect(config) == Error(error.NoAcceptableSecurity([2]))
+}
+
+pub fn a_refusal_carries_the_servers_reason_test() {
+  // 0xe9 alone is not UTF-8; it is é in Latin-1.
+  let reason = <<4:32, "caf":utf8, 0xe9>>
+  let refused = Error(error.AuthenticationFailed("café"))
+  assert waldo.connect(
+      scripted.config([
+        list.append(scripted.version("008"), [Send(<<0>>), Send(reason)]),
+      ]),
+    )
+    == refused
+  assert waldo.connect(
+      scripted.config([
+        list.append(scripted.version("008"), [
+          Send(<<1, 1>>),
+          Receive(<<1>>),
+          Send(<<1:32>>),
+          Send(reason),
+        ]),
+      ]),
+    )
+    == refused
+}
+
+@external(erlang, "scripted_ffi", "decrypt")
+fn decrypt(key: BitArray, data: BitArray) -> BitArray
+
+pub fn apple_account_test() {
+  // The 1024-bit prime of RFC 2409, group 2.
+  let assert Ok(prime) =
+    bit_array.base16_decode(
+      "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74"
+      <> "020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F1437"
+      <> "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+      <> "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF",
+    )
+  let generator = <<2:16>>
+  let #(public, private) = native.dh_generate(prime, generator)
+  let pad = fn(bytes) {
+    let missing = 128 - bit_array.byte_size(bytes)
+    bit_array.concat([native.repeat(<<0>>, missing), bytes])
+  }
+  let check = fn(response) {
+    let assert <<encrypted:bytes-size(128), client_key:bytes-size(128)>> =
+      response
+    let secret = native.dh_compute(client_key, private, prime, generator)
+    let assert <<username:bytes-size(64), password:bytes-size(64)>> =
+      decrypt(native.md5(pad(secret)), encrypted)
+    let assert <<"ann":utf8, 0, _:bits>> = username
+    let assert <<"secret":utf8, 0, _:bits>> = password
+    True
+  }
+  logs_in(
+    "008",
+    [
+      Send(<<1, 30>>),
+      Receive(<<30>>),
+      Send(<<generator:bits, 128:16, prime:bits, { pad(public) }:bits>>),
+      Check(256, check),
+      Send(accepted),
+    ],
+    with(account),
+  )
+}
+
+// --- VeNCrypt ---------------------------------------------------------------
+
+pub fn vencrypt_without_tls_test() {
+  // None has a result here in every version.
+  logs_in(
+    "007",
+    list.append(vencrypt(1), [Send(accepted)]),
+    with(NoCredentials),
+  )
+  logs_in(
+    "008",
+    list.append(vencrypt(2), vnc_login("pw")),
+    with(Password("pw")),
+  )
+  logs_in(
+    "008",
+    list.append(vencrypt(256), plain_login("ann", "secret")),
+    with(account),
+  )
+}
+
+pub fn vencrypt_anonymous_tls_test() {
+  tls_logins(257, 258, 259, False)
+}
+
+pub fn vencrypt_certificate_tls_test() {
+  tls_logins(260, 261, 262, True)
+}
+
+fn tls_logins(none: Int, vnc: Int, plain: Int, certificate: Bool) -> Nil {
+  let login = fn(subtype, steps, credentials) {
+    logs_in(
+      "008",
+      list.flatten([
+        vencrypt(subtype),
+        [Send(<<1>>), StartTls(certificate)],
+        steps,
+      ]),
+      fn(config) {
+        Config(..config, credentials:, encryption: Required(Unverified))
+      },
+    )
+  }
+  login(none, [Send(accepted)], NoCredentials)
+  login(vnc, vnc_login("pw"), Password("pw"))
+  login(plain, plain_login("ann", "secret"), account)
+}
+
+pub fn an_untrusted_certificate_is_refused_test() {
+  let config =
+    scripted.config([
+      list.flatten([
+        scripted.version("008"),
+        vencrypt(260),
+        [Send(<<1>>), StartTls(True)],
+      ]),
+    ])
+  let assert Error(error.ConnectionFailed("TLS: {tls_alert,{unknown_ca," <> _)) =
+    waldo.connect(Config(..config, encryption: Required(SystemCertificates)))
+}
+
+pub fn a_declined_tls_subtype_test() {
+  let config =
+    scripted.config([
+      list.flatten([scripted.version("008"), vencrypt(257), [Send(<<0>>)]]),
+    ])
+  assert waldo.connect(config)
+    == Error(error.AuthenticationFailed("server declined the TLS subtype"))
+}

@@ -1,0 +1,86 @@
+%% Runs the scripts of `scripted.gleam`: one connection each, in order.
+-module(scripted_ffi).
+-export([serve/1, decrypt/2, await_waiting/1]).
+
+serve(Scripts) ->
+    {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
+    {ok, Port} = inet:port(Listener),
+    %% Unlinked: a script the client did not follow shows as a failed login or
+    %% a message that never comes, with this process's crash report.
+    Server = spawn(fun() ->
+        receive go -> ok end,
+        lists:foreach(fun(Script) -> play(Listener, Script) end, Scripts)
+    end),
+    ok = gen_tcp:controlling_process(Listener, Server),
+    Server ! go,
+    Port.
+
+play(Listener, Script) ->
+    {ok, Socket} = gen_tcp:accept(Listener),
+    steps(Script, {gen_tcp, Socket}, <<>>).
+
+steps([], {Transport, Socket}, _) ->
+    wait_for_close(Transport, Socket);
+steps([drop | _], {Transport, Socket}, _) ->
+    Transport:close(Socket);
+steps([{send, Bytes} | Steps], {Transport, Socket} = Link, Seen) ->
+    ok = Transport:send(Socket, Bytes),
+    steps(Steps, Link, Seen);
+steps([{'receive', Bytes} | Steps], Link, Seen) ->
+    Size = byte_size(Bytes),
+    <<Bytes:Size/binary, Rest/binary>> = at_least(Size, Link, Seen),
+    steps(Steps, Link, Rest);
+steps([{check, Size, Check} | Steps], Link, Seen) ->
+    <<Bytes:Size/binary, Rest/binary>> = at_least(Size, Link, Seen),
+    true = Check(Bytes),
+    steps(Steps, Link, Rest);
+steps([{await, Bytes} | Steps] = All, Link, Seen) ->
+    case binary:split(Seen, Bytes) of
+        [_, Rest] -> steps(Steps, Link, Rest);
+        [_] -> steps(All, Link, at_least(byte_size(Seen) + 1, Link, Seen))
+    end;
+steps([{tell, Subject} | Steps], Link, Seen) ->
+    gleam@erlang@process:send(Subject, nil),
+    steps(Steps, Link, Seen);
+steps([{start_tls, Certificate} | Steps], {gen_tcp, Socket}, <<>>) ->
+    {ok, _} = application:ensure_all_started(ssl),
+    case ssl:handshake(Socket, tls_options(Certificate), 5000) of
+        {ok, Tls} -> steps(Steps, {ssl, Tls}, <<>>);
+        %% The client may refuse the certificate.
+        {error, _} -> ok
+    end.
+
+at_least(Size, _, Seen) when byte_size(Seen) >= Size ->
+    Seen;
+at_least(Size, {Transport, Socket} = Link, Seen) ->
+    {ok, More} = Transport:recv(Socket, 0, 5000),
+    at_least(Size, Link, <<Seen/binary, More/binary>>).
+
+wait_for_close(Transport, Socket) ->
+    case Transport:recv(Socket, 0, 10000) of
+        {ok, _} -> wait_for_close(Transport, Socket);
+        {error, _} -> ok
+    end.
+
+tls_options(false) ->
+    %% The anonymous suites include some that need a shared key.
+    Anonymous = fun(Exchange) -> lists:member(Exchange, [dh_anon, ecdh_anon]) end,
+    Suites = ssl:filter_cipher_suites(
+        ssl:cipher_suites(anonymous, 'tlsv1.2'), [{key_exchange, Anonymous}]),
+    [{log_level, none}, {versions, ['tlsv1.2']}, {ciphers, Suites}];
+tls_options(true) ->
+    Key = {key, {rsa, 2048, 65537}},
+    Chain = #{root => [Key], intermediates => [], peer => [Key]},
+    #{server_config := Options} =
+        public_key:pkix_test_data(#{server_chain => Chain, client_chain => Chain}),
+    [{log_level, none}, {verify, verify_none} | Options].
+
+decrypt(Key, Data) ->
+    crypto:crypto_one_time(aes_128_ecb, Key, Data, [{encrypt, false}, {padding, none}]).
+
+await_waiting(Pid) ->
+    case process_info(Pid, status) of
+        {status, waiting} -> nil;
+        undefined -> nil;
+        _ -> erlang:yield(), await_waiting(Pid)
+    end.
