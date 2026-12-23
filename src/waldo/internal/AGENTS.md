@@ -16,7 +16,7 @@ Interface:
 Invariants:
 
 - `Required` encryption accepts only VeNCrypt TLS subtypes, and anonymous TLS only when verification is `Unverified`.
-- One limit, the connect timeout, covers the whole login, TLS included, and running out of it is always a `Timeout`.
+- One limit, the connect timeout, covers connecting, TLS and every wait for the server's bytes during a login, and running out of it is always a `Timeout`. A send has no limit of its own.
 - A failed login closes the socket before returning.
 - One process at a time reads or writes the socket: the login process of a supervised connection until it hands the socket over, then the connection, which alone uses the zlib streams.
 - While a supervised connection logs in again, a call answers `Disconnected` at once and a close ends the login and its socket. A login process that dies counts as a failed login.
