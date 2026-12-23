@@ -47,19 +47,6 @@ fn with(credentials: config.Credentials) -> fn(Config) -> Config {
   fn(config) { Config(..config, credentials:) }
 }
 
-/// Agrees on VeNCrypt 0.2 and `subtype`, the only one offered.
-fn vencrypt(subtype: Int) -> List(Step) {
-  [
-    Send(<<1, 19>>),
-    Receive(<<19>>),
-    Send(<<0, 2>>),
-    Receive(<<0, 2>>),
-    Send(<<0>>),
-    Send(<<1, subtype:32>>),
-    Receive(<<subtype:32>>),
-  ]
-}
-
 fn vnc_login(password: String) -> List(Step) {
   let challenge = <<1:64, 2:64>>
   [
@@ -180,17 +167,17 @@ pub fn vencrypt_without_tls_test() {
   // None has a result here in every version.
   logs_in(
     "007",
-    list.append(vencrypt(1), [Send(accepted)]),
+    list.append(scripted.vencrypt(1), [Send(accepted)]),
     with(NoCredentials),
   )
   logs_in(
     "008",
-    list.append(vencrypt(2), vnc_login("pw")),
+    list.append(scripted.vencrypt(2), vnc_login("pw")),
     with(Password("pw")),
   )
   logs_in(
     "008",
-    list.append(vencrypt(256), plain_login("ann", "secret")),
+    list.append(scripted.vencrypt(256), plain_login("ann", "secret")),
     with(account),
   )
 }
@@ -208,7 +195,7 @@ fn tls_logins(none: Int, vnc: Int, plain: Int, certificate: Bool) -> Nil {
     logs_in(
       "008",
       list.flatten([
-        vencrypt(subtype),
+        scripted.vencrypt(subtype),
         [Send(<<1>>), StartTls(certificate)],
         steps,
       ]),
@@ -227,7 +214,7 @@ pub fn an_untrusted_certificate_is_refused_test() {
     scripted.config([
       list.flatten([
         scripted.version("008"),
-        vencrypt(260),
+        scripted.vencrypt(260),
         [Send(<<1>>), StartTls(True)],
       ]),
     ])
@@ -238,7 +225,11 @@ pub fn an_untrusted_certificate_is_refused_test() {
 pub fn a_declined_tls_subtype_test() {
   let config =
     scripted.config([
-      list.flatten([scripted.version("008"), vencrypt(257), [Send(<<0>>)]]),
+      list.flatten([
+        scripted.version("008"),
+        scripted.vencrypt(257),
+        [Send(<<0>>)],
+      ]),
     ])
   assert waldo.connect(config)
     == Error(error.AuthenticationFailed("server declined the TLS subtype"))

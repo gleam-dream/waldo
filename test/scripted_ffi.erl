@@ -1,6 +1,6 @@
 %% Runs the scripts of `scripted.gleam`: one connection each, in order.
 -module(scripted_ffi).
--export([serve/1, decrypt/2, halves/1, await_waiting/1]).
+-export([serve/1, decrypt/2, halves/1, await_waiting/1, login_process/1, suspend/1, resume/1]).
 
 serve(Scripts) ->
     {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
@@ -42,6 +42,15 @@ steps([{await, Bytes} | Steps] = All, Link, Seen) ->
 steps([{tell, Subject} | Steps], Link, Seen) ->
     gleam@erlang@process:send(Subject, nil),
     steps(Steps, Link, Seen);
+steps([{outlive, Pid} | Steps], Link, Seen) ->
+    Ref = monitor(process, Pid),
+    receive {'DOWN', Ref, _, _, _} -> ok end,
+    steps(Steps, Link, Seen);
+steps([closed | Steps], {Transport, Socket} = Link, Seen) ->
+    case Transport:recv(Socket, 0, 3000) of
+        {ok, _} -> steps([closed | Steps], Link, Seen);
+        {error, Reason} when Reason =/= timeout -> steps(Steps, Link, Seen)
+    end;
 steps([{start_tls, Certificate} | Steps], {gen_tcp, Socket}, <<>>) ->
     {ok, _} = application:ensure_all_started(ssl),
     case ssl:handshake(Socket, tls_options(Certificate), 5000) of
@@ -92,3 +101,13 @@ await_waiting(Pid) ->
         undefined -> nil;
         _ -> erlang:yield(), await_waiting(Pid)
     end.
+
+%% The process logging a supervised connection in: the only one it monitors
+%% while nobody but the test subscribes.
+login_process(Connection) ->
+    {monitors, Monitors} = process_info(Connection, monitors),
+    [Login] = [P || {process, P} <- Monitors, P =/= self()],
+    Login.
+
+suspend(Pid) -> erlang:suspend_process(Pid), nil.
+resume(Pid) -> erlang:resume_process(Pid), nil.
