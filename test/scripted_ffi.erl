@@ -1,6 +1,6 @@
 %% Runs the scripts of `scripted.gleam`: one connection each, in order.
 -module(scripted_ffi).
--export([serve/1, decrypt/2]).
+-export([serve/1, decrypt/2, halves/1]).
 
 serve(Scripts) ->
     {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127, 0, 0, 1}}]),
@@ -77,3 +77,11 @@ tls_options(true) ->
 
 decrypt(Key, Data) ->
     crypto:crypto_one_time(aes_128_ecb, Key, Data, [{encrypt, false}, {padding, none}]).
+
+halves(Data) ->
+    Z = zlib:open(),
+    ok = zlib:deflateInit(Z),
+    First = iolist_to_binary(zlib:deflate(Z, Data, sync)),
+    Second = iolist_to_binary(zlib:deflate(Z, Data, sync)),
+    zlib:close(Z),
+    {First, Second}.

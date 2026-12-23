@@ -196,6 +196,38 @@ pub fn a_drop_answers_a_resize_and_a_screenshot_test() {
   assert process.receive(still, 5000) == Ok(Error(dropped))
 }
 
+// --- Compressed rectangles --------------------------------------------------
+
+pub fn each_compressed_encoding_keeps_one_stream_test() {
+  // Two halves of one zlib stream, so the second needs the first's state.
+  let rectangles = fn(encoding, data) {
+    let #(first, second) = halves(data)
+    list.map([first, second], fn(half) {
+      let length = bit_array.byte_size(half)
+      scripted.update([
+        <<0:32, 4:16, 4:16, encoding:32, length:32, half:bits>>,
+      ])
+    })
+  }
+  let zlib = rectangles(6, bit_array.concat(list.repeat(new, 16)))
+  let zrle = rectangles(16, <<1, 0, 0, 255>>)
+  let answers =
+    list.flat_map(list.append(zlib, zrle), fn(update) {
+      [Await(scripted.full_request), Send(update)]
+    })
+  let assert Ok(desktop) =
+    waldo.connect(scripted.config([list.append(first_screen(), answers)]))
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  assert screen_colour(desktop) == <<0, 0, 255>>
+  assert screen_colour(desktop) == <<0, 0, 255>>
+  waldo.close(desktop)
+}
+
+/// `data` twice in one zlib stream, cut where the first copy ends.
+@external(erlang, "scripted_ffi", "halves")
+fn halves(data: BitArray) -> #(BitArray, BitArray)
+
 // --- Names ------------------------------------------------------------------
 
 pub fn a_new_desktop_name_test() {

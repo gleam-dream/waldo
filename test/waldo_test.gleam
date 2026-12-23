@@ -102,11 +102,18 @@ pub fn raw_waits_for_all_pixels_test() {
     == Parsed(<<red:bits, blue:bits>>, <<9>>)
 }
 
+pub fn copy_rect_test() {
+  assert decode.copy_rect(<<1:16, 2:16, 9>>) == Parsed(#(1, 2), <<9>>)
+  assert decode.copy_rect(<<1:16, 2>>) == NeedMore
+}
+
 pub fn rre_paints_subrectangles_test() {
   // 3 by 2 red, with a 1 by 2 blue column at x = 1.
   let data = <<1:32, red:bits, blue:bits, 1:16, 0:16, 1:16, 2:16>>
   assert decode.rre(data, 3, 2)
     == Parsed(bit_array.concat([red, blue, red, red, blue, red]), <<>>)
+  let assert <<short:bytes-size(19), _:bits>> = data
+  assert decode.rre(short, 3, 2) == NeedMore
 }
 
 pub fn hextile_keeps_background_across_tiles_test() {
