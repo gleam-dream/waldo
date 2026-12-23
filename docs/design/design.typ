@@ -290,9 +290,9 @@
       invariants: (
         [A parser consumes nothing until its whole item is present.],
         [A rectangle outside the framebuffer is clipped, never grown into.],
-        [Pixel data that does not fit is never painted or skipped: a run past
-          its tile, an index outside the palette or a copy from outside the
-          screen ends the connection.],
+        [A ZRLE run past its tile, a ZRLE index outside the palette and a copy
+          from outside the screen end the connection. An RRE or Hextile
+          subrectangle is cut at the edge of its rectangle or tile.],
       ),
       side-effects: (),
       verification: [Unit tests per message and encoding, including
