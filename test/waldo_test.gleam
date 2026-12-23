@@ -276,6 +276,7 @@ pub fn a_function_key_exists_from_1_to_35_test() {
 pub fn a_character_key_is_one_character_test() {
   assert key.character("é") == Ok(key.Keysym(0xe9))
   assert key.character("\n") == Ok(key.Keysym(key.keysym(key.Enter)))
+  assert key.character("\r\n") == Ok(key.Keysym(key.keysym(key.Enter)))
   assert key.character("") == Error(Nil)
   assert key.character("ab") == Error(Nil)
 }
