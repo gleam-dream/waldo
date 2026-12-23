@@ -289,6 +289,9 @@
       invariants: (
         [A parser consumes nothing until its whole item is present.],
         [A rectangle outside the framebuffer is clipped, never grown into.],
+        [Pixel data that does not fit is never painted or skipped: a run past
+          its tile, an index outside the palette or a copy from outside the
+          screen ends the connection.],
       ),
       side-effects: (),
       verification: [Unit tests per message and encoding, including

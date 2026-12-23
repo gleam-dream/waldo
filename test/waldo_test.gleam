@@ -250,7 +250,7 @@ pub fn framebuffer_put_below_the_screen_changes_nothing_test() {
 }
 
 pub fn framebuffer_copy_test() {
-  let fb =
+  let assert Ok(fb) =
     framebuffer.new(3, 1)
     |> framebuffer.put(0, 0, 1, 1, blue)
     |> framebuffer.copy(0, 0, 2, 0, 1, 1)
