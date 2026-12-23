@@ -7,9 +7,12 @@
 -export([
     connect/3,
     send/2,
+    limit_sends/2,
+    unlimit_sends/1,
     recv/3,
     activate/1,
     close/1,
+    give/2,
     upgrade_tls/4,
     classify/1,
     inflate_open/0,
@@ -49,6 +52,26 @@ connect(Host, Port, Timeout) ->
 send({tcp, S}, Data) -> result(gen_tcp:send(S, Data));
 send({tls, S}, Data) -> result(ssl:send(S, Data)).
 
+%% Until unlimit_sends, a send fails after Timeout, and a close drops what is
+%% unsent. Without this both can wait minutes for a server that stopped reading.
+limit_sends(Socket, Timeout) ->
+    set_options(Socket, [
+        {send_timeout, Timeout}, {send_timeout_close, true}, {linger, {true, 0}}
+    ]).
+
+unlimit_sends(Socket) ->
+    set_options(Socket, [
+        {send_timeout, infinity}, {send_timeout_close, false}, {linger, {false, 0}}
+    ]).
+
+%% A closed socket takes no options; its next use says why.
+set_options({tcp, S}, Options) ->
+    _ = inet:setopts(S, Options),
+    nil;
+set_options({tls, S}, Options) ->
+    _ = ssl:setopts(S, Options),
+    nil.
+
 recv(_Socket, 0, _Timeout) ->
     {ok, <<>>};
 recv({tcp, S}, Length, Timeout) ->
@@ -65,6 +88,10 @@ close({tcp, S}) ->
 close({tls, S}) ->
     _ = ssl:close(S),
     nil.
+
+%% Makes Pid the owner of the socket, which then closes when Pid ends.
+give({tcp, S}, Pid) -> result(gen_tcp:controlling_process(S, Pid));
+give({tls, S}, Pid) -> result(ssl:controlling_process(S, Pid)).
 
 %% Tls is anonymous or {certificate, Verification}, a waldo/config
 %% TlsVerification.

@@ -3,7 +3,8 @@
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/list
-import scripted.{type Step, Check, Receive, Send, StartTls, Tell}
+import gleam/string
+import scripted.{type Step, Check, Outlive, Receive, Send, StartTls, Tell}
 import waldo
 import waldo/config.{
   type Config, Account, Config, NoCredentials, Password, Required,
@@ -12,6 +13,7 @@ import waldo/config.{
 import waldo/error
 import waldo/internal/handshake
 import waldo/internal/native
+import waldo/internal/protocol/wire
 
 const accepted = <<0:32>>
 
@@ -45,19 +47,6 @@ fn script(minor: String, security: List(Step), done: Subject(Nil)) -> Config {
 
 fn with(credentials: config.Credentials) -> fn(Config) -> Config {
   fn(config) { Config(..config, credentials:) }
-}
-
-/// Agrees on VeNCrypt 0.2 and `subtype`, the only one offered.
-fn vencrypt(subtype: Int) -> List(Step) {
-  [
-    Send(<<1, 19>>),
-    Receive(<<19>>),
-    Send(<<0, 2>>),
-    Receive(<<0, 2>>),
-    Send(<<0>>),
-    Send(<<1, subtype:32>>),
-    Receive(<<subtype:32>>),
-  ]
 }
 
 fn vnc_login(password: String) -> List(Step) {
@@ -180,17 +169,17 @@ pub fn vencrypt_without_tls_test() {
   // None has a result here in every version.
   logs_in(
     "007",
-    list.append(vencrypt(1), [Send(accepted)]),
+    list.append(scripted.vencrypt(1), [Send(accepted)]),
     with(NoCredentials),
   )
   logs_in(
     "008",
-    list.append(vencrypt(2), vnc_login("pw")),
+    list.append(scripted.vencrypt(2), vnc_login("pw")),
     with(Password("pw")),
   )
   logs_in(
     "008",
-    list.append(vencrypt(256), plain_login("ann", "secret")),
+    list.append(scripted.vencrypt(256), plain_login("ann", "secret")),
     with(account),
   )
 }
@@ -208,7 +197,7 @@ fn tls_logins(none: Int, vnc: Int, plain: Int, certificate: Bool) -> Nil {
     logs_in(
       "008",
       list.flatten([
-        vencrypt(subtype),
+        scripted.vencrypt(subtype),
         [Send(<<1>>), StartTls(certificate)],
         steps,
       ]),
@@ -227,7 +216,7 @@ pub fn an_untrusted_certificate_is_refused_test() {
     scripted.config([
       list.flatten([
         scripted.version("008"),
-        vencrypt(260),
+        scripted.vencrypt(260),
         [Send(<<1>>), StartTls(True)],
       ]),
     ])
@@ -238,8 +227,77 @@ pub fn an_untrusted_certificate_is_refused_test() {
 pub fn a_declined_tls_subtype_test() {
   let config =
     scripted.config([
-      list.flatten([scripted.version("008"), vencrypt(257), [Send(<<0>>)]]),
+      list.flatten([
+        scripted.version("008"),
+        scripted.vencrypt(257),
+        [Send(<<0>>)],
+      ]),
     ])
   assert waldo.connect(config)
     == Error(error.AuthenticationFailed("server declined the TLS subtype"))
+}
+
+// --- Servers that stop reading during the login -----------------------------
+
+/// The limit holds although the password is more than the network takes.
+fn times_out_with_a_password_nobody_reads(
+  security: List(Step),
+  then: List(Step),
+) -> Nil {
+  let gate = process.spawn_unlinked(fn() { process.sleep(8000) })
+  let config =
+    scripted.config([
+      list.flatten([
+        scripted.version("008"),
+        security,
+        then,
+        [Outlive(gate)],
+      ]),
+    ])
+  let credentials = Account("ann", string.repeat("x", 12_000_000))
+  let answer =
+    scripted.in_background(fn() {
+      handshake.run(Config(..config, connect_timeout: 1000, credentials:))
+    })
+  assert process.receive(answer, 2000) == Ok(Error(error.Timeout))
+}
+
+pub fn a_server_that_stops_reading_during_the_login_test() {
+  times_out_with_a_password_nobody_reads(scripted.vencrypt(256), [])
+}
+
+/// The client's next message waits behind the password.
+pub fn a_server_that_lets_in_without_reading_test() {
+  times_out_with_a_password_nobody_reads(scripted.vencrypt(256), [
+    Send(accepted),
+  ])
+}
+
+fn x509_plain() -> List(Step) {
+  list.append(scripted.vencrypt(262), [Send(<<1>>), StartTls(True)])
+}
+
+pub fn a_tls_server_that_stops_reading_during_the_login_test() {
+  times_out_with_a_password_nobody_reads(x509_plain(), [])
+}
+
+pub fn a_tls_server_that_lets_in_without_reading_test() {
+  times_out_with_a_password_nobody_reads(x509_plain(), [Send(accepted)])
+}
+
+/// Only a failed login drops what is unsent.
+pub fn closing_after_a_login_still_sends_everything_test() {
+  let read = process.new_subject()
+  let text = string.repeat("x", 12_000_000)
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Receive(wire.client_cut_text(text)),
+        Tell(read),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert waldo.set_clipboard(desktop, text) == Ok(Nil)
+  waldo.close(desktop)
+  assert process.receive(read, 5000) == Ok(Nil)
 }
