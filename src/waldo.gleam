@@ -26,7 +26,7 @@
 import gleam/erlang/process.{type Name, type Subject}
 import gleam/int
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option}
 import gleam/otp/actor
 import gleam/otp/supervision.{type ChildSpecification}
 import gleam/result
@@ -85,7 +85,7 @@ pub type Direction {
 /// after that every operation returns `Disconnected`.
 pub fn connect(config: Config) -> Result(Desktop, Error) {
   let failures = process.new_subject()
-  case session.start(config, Owned(process.self()), None, Some(failures)) {
+  case session.start(config, Owned(process.self(), failures)) {
     Ok(started) -> {
       // The connection follows its owner through a monitor, not a link, so a
       // dropped connection never kills the caller.
@@ -114,7 +114,7 @@ pub fn supervised(
   name: Name(Message),
 ) -> ChildSpecification(Desktop) {
   supervision.worker(fn() {
-    session.start(config, Supervised, Some(name), None)
+    session.start(config, Supervised(name))
     |> result.map(fn(started) {
       actor.Started(..started, data: Desktop(started.data, config.timeout))
     })

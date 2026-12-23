@@ -2,7 +2,7 @@
 
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{type Name, type Subject}
-import gleam/option.{type Option}
+import waldo/config.{type TlsVerification}
 
 pub type Socket
 
@@ -15,18 +15,25 @@ pub type SocketEvent {
   Unrecognised
 }
 
-pub type CaSource {
-  SystemCertificates
-  CaCertificateFile(String)
+/// How a TLS upgrade knows the server.
+pub type Tls {
+  /// Anonymous Diffie-Hellman, which authenticates no server.
+  Anonymous
+  Certificate(TlsVerification)
 }
 
-pub type Verification {
-  VerifyPeer(CaSource)
-  VerifyNone
+pub type SocketError {
+  TimedOut
+  Closed
+  Failed(reason: String)
 }
 
 @external(erlang, "waldo_ffi", "connect")
-pub fn connect(host: String, port: Int, timeout: Int) -> Result(Socket, String)
+pub fn connect(
+  host: String,
+  port: Int,
+  timeout: Int,
+) -> Result(Socket, SocketError)
 
 @external(erlang, "waldo_ffi", "send")
 pub fn send(socket: Socket, data: BitArray) -> Result(Nil, String)
@@ -36,7 +43,7 @@ pub fn recv(
   socket: Socket,
   length: Int,
   timeout: Int,
-) -> Result(BitArray, String)
+) -> Result(BitArray, SocketError)
 
 @external(erlang, "waldo_ffi", "activate")
 pub fn activate(socket: Socket) -> Result(Nil, String)
@@ -47,11 +54,10 @@ pub fn close(socket: Socket) -> Nil
 @external(erlang, "waldo_ffi", "upgrade_tls")
 pub fn upgrade_tls(
   socket: Socket,
-  verification: Verification,
-  server_name: Option(String),
-  anonymous: Bool,
+  host: String,
+  tls: Tls,
   timeout: Int,
-) -> Result(Socket, String)
+) -> Result(Socket, SocketError)
 
 @external(erlang, "waldo_ffi", "classify")
 pub fn classify(message: Dynamic) -> SocketEvent

@@ -10,7 +10,7 @@
     recv/3,
     activate/1,
     close/1,
-    upgrade_tls/5,
+    upgrade_tls/4,
     classify/1,
     inflate_open/0,
     inflate/2,
@@ -42,7 +42,7 @@ connect(Host, Port, Timeout) ->
     ],
     case gen_tcp:connect(binary_to_list(Host), Port, Options, Timeout) of
         {ok, Socket} -> {ok, {tcp, Socket}};
-        {error, Reason} -> {error, reason(Reason)}
+        {error, Reason} -> {error, socket_error(Reason)}
     end.
 
 send({tcp, S}, Data) -> result(gen_tcp:send(S, Data));
@@ -51,9 +51,9 @@ send({tls, S}, Data) -> result(ssl:send(S, Data)).
 recv(_Socket, 0, _Timeout) ->
     {ok, <<>>};
 recv({tcp, S}, Length, Timeout) ->
-    recv_result(gen_tcp:recv(S, Length, Timeout));
+    received(gen_tcp:recv(S, Length, Timeout));
 recv({tls, S}, Length, Timeout) ->
-    recv_result(ssl:recv(S, Length, Timeout)).
+    received(ssl:recv(S, Length, Timeout)).
 
 activate({tcp, S}) -> result(inet:setopts(S, [{active, once}]));
 activate({tls, S}) -> result(ssl:setopts(S, [{active, once}])).
@@ -65,43 +65,35 @@ close({tls, S}) ->
     _ = ssl:close(S),
     nil.
 
-%% Verification is {verify_peer, CaSource} or verify_none; Anonymous selects
-%% anonymous Diffie-Hellman suites, which authenticate no server.
-upgrade_tls({tcp, S}, Verification, ServerName, Anonymous, Timeout) ->
+%% Tls is anonymous or {certificate, Verification}, a waldo/config
+%% TlsVerification.
+upgrade_tls({tcp, S}, Host, Tls, Timeout) ->
     _ = application:ensure_all_started(ssl),
     %% Failures return as values with their reason; skip the alert reports.
-    Options = [{log_level, error} | tls_options(Verification, ServerName, Anonymous)],
-    case ssl:connect(S, Options, Timeout) of
-        {ok, Tls} -> {ok, {tls, Tls}};
-        {error, Reason} -> {error, reason(Reason)}
-    end;
-upgrade_tls({tls, _}, _, _, _, _) ->
-    {error, <<"already encrypted">>}.
+    case ssl:connect(S, [{log_level, error} | tls_options(Tls, Host)], Timeout) of
+        {ok, Upgraded} -> {ok, {tls, Upgraded}};
+        {error, Reason} -> {error, socket_error(Reason)}
+    end.
 
-tls_options(_, _, true) ->
+tls_options(anonymous, _) ->
     Versions = ['tlsv1.2'],
     Suites = ssl:filter_cipher_suites(ssl:cipher_suites(anonymous, 'tlsv1.2'), []),
     [{verify, verify_none}, {versions, Versions}, {ciphers, Suites}];
-tls_options(verify_none, _, false) ->
+tls_options({certificate, unverified}, _) ->
     [{verify, verify_none}];
-tls_options({verify_peer, Source}, ServerName, false) ->
-    Base = [
+tls_options({certificate, system_certificates}, Host) ->
+    [{cacerts, public_key:cacerts_get()} | verify_host(Host)];
+tls_options({certificate, {ca_certificate_file, Path}}, Host) ->
+    [{cacertfile, binary_to_list(Path)} | verify_host(Host)].
+
+verify_host(Host) ->
+    [
         {verify, verify_peer},
         {customize_hostname_check, [
             {match_fun, public_key:pkix_verify_hostname_match_fun(https)}
-        ]}
-    ],
-    Ca =
-        case Source of
-            system_certificates -> [{cacerts, public_key:cacerts_get()}];
-            {ca_certificate_file, Path} -> [{cacertfile, binary_to_list(Path)}]
-        end,
-    Name =
-        case ServerName of
-            {some, N} -> [{server_name_indication, binary_to_list(N)}];
-            none -> []
-        end,
-    Base ++ Ca ++ Name.
+        ]},
+        {server_name_indication, binary_to_list(Host)}
+    ].
 
 %% Socket messages for the owning actor, without regard to which socket:
 %% an actor owns exactly one.
@@ -177,11 +169,14 @@ send_to_name(Name, Message) ->
 result(ok) -> {ok, nil};
 result({error, Reason}) -> {error, reason(Reason)}.
 
-recv_result({ok, Data}) -> {ok, Data};
-recv_result({error, Reason}) -> {error, reason(Reason)}.
+received({ok, Data}) -> {ok, Data};
+received({error, Reason}) -> {error, socket_error(Reason)}.
 
-%% An atom that names no POSIX error, such as timeout or closed, is its own
-%% text; the handshake matches on those two.
+socket_error(timeout) -> timed_out;
+socket_error(closed) -> closed;
+socket_error(Reason) -> {failed, reason(Reason)}.
+
+%% An atom that names no POSIX error, such as closed, is its own text.
 reason(Reason) when is_atom(Reason) ->
     case inet:format_error(Reason) of
         "unknown POSIX error" ++ _ -> atom_to_binary(Reason);

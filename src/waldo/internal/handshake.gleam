@@ -6,13 +6,11 @@
 import gleam/bit_array
 import gleam/int
 import gleam/list
-import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import waldo/config.{
-  type Config, type Credentials, type Encryption, type TlsVerification, Account,
-  CaCertificateFile, Disabled, NoCredentials, Opportunistic, Password, Required,
-  SystemCertificates, Unverified,
+  type Config, type Credentials, type Encryption, Account, Disabled,
+  NoCredentials, Opportunistic, Password, Required, Unverified,
 }
 import waldo/error.{
   type Error, AuthenticationFailed, ConnectionFailed, NoAcceptableSecurity,
@@ -56,6 +54,39 @@ const vencrypt_x509_none = 260
 const vencrypt_x509_vnc = 261
 
 const vencrypt_x509_plain = 262
+
+/// What carries the login of a VeNCrypt subtype.
+type Tunnel {
+  Clear
+  AnonymousTls
+  CertificateTls
+}
+
+type Login {
+  NoLogin
+  VncLogin
+  PlainLogin
+  AppleLogin
+}
+
+const logins = [
+  #(security_none, NoLogin),
+  #(security_vnc, VncLogin),
+  #(security_apple, AppleLogin),
+]
+
+/// Outside TLS, VeNCrypt also takes the plain security types as subtypes.
+const vencrypt_logins = [
+  #(security_none, #(Clear, NoLogin)),
+  #(security_vnc, #(Clear, VncLogin)),
+  #(vencrypt_plain, #(Clear, PlainLogin)),
+  #(vencrypt_tls_none, #(AnonymousTls, NoLogin)),
+  #(vencrypt_tls_vnc, #(AnonymousTls, VncLogin)),
+  #(vencrypt_tls_plain, #(AnonymousTls, PlainLogin)),
+  #(vencrypt_x509_none, #(CertificateTls, NoLogin)),
+  #(vencrypt_x509_vnc, #(CertificateTls, VncLogin)),
+  #(vencrypt_x509_plain, #(CertificateTls, PlainLogin)),
+]
 
 type Link {
   Link(socket: Socket, deadline: Int)
@@ -241,23 +272,29 @@ fn authenticate(
   chosen: Int,
   config: Config,
 ) -> Result(Link, Error) {
-  case chosen {
-    1 ->
-      case version {
-        Rfb38 -> security_result(link, version)
-        _ -> Ok(link)
-      }
-    2 -> {
-      use _ <- result.try(vnc_auth(link, password(config.credentials)))
-      security_result(link, version)
-    }
-    30 -> {
-      use _ <- result.try(apple_auth(link, config.credentials))
-      security_result(link, version)
-    }
-    19 -> vencrypt(link, version, config)
-    _ -> Error(NoAcceptableSecurity([chosen]))
+  case chosen == security_vencrypt, list.key_find(logins, chosen) {
+    True, _ -> vencrypt(link, version, config)
+    // Before RFB 3.8 no result follows None.
+    False, Ok(NoLogin) if version != Rfb38 -> Ok(link)
+    False, Ok(login) -> log_in(link, version, login, config.credentials)
+    False, Error(Nil) -> Error(NoAcceptableSecurity([chosen]))
   }
+}
+
+/// Sends the credentials the way `login` asks for and reads the result.
+fn log_in(
+  link: Link,
+  version: Version,
+  login: Login,
+  credentials: Credentials,
+) -> Result(Link, Error) {
+  use _ <- result.try(case login {
+    NoLogin -> Ok(Nil)
+    VncLogin -> vnc_auth(link, password(credentials))
+    PlainLogin -> plain_auth(link, credentials)
+    AppleLogin -> apple_auth(link, credentials)
+  })
+  security_result(link, version)
 }
 
 fn password(credentials: Credentials) -> String {
@@ -428,107 +465,55 @@ fn vencrypt_subtype(
     [] -> Error(NoAcceptableSecurity(offered))
     [chosen, ..] -> {
       use _ <- result.try(send(link, <<chosen:32>>))
-      use link <- result.try(case tls_mode(chosen, config) {
-        None -> Ok(link)
-        Some(#(verification, anonymous)) -> {
-          use accepted <- result.try(receive(link, 1))
-          case accepted {
-            <<1>> -> upgrade(link, config, verification, anonymous)
-            _ -> Error(AuthenticationFailed("server declined the TLS subtype"))
-          }
+      use #(tunnel, login) <- result.try(
+        list.key_find(vencrypt_logins, chosen)
+        |> result.replace_error(NoAcceptableSecurity([chosen])),
+      )
+      use link <- result.try(case tunnel {
+        Clear -> Ok(link)
+        AnonymousTls -> upgrade(link, config.host, native.Anonymous)
+        CertificateTls ->
+          upgrade(link, config.host, case config.encryption {
+            Required(verification) -> native.Certificate(verification)
+            Opportunistic | Disabled -> native.Certificate(Unverified)
+          })
+      })
+      log_in(link, version, login, config.credentials)
+    }
+  }
+}
+
+fn upgrade(link: Link, host: String, tls: native.Tls) -> Result(Link, Error) {
+  use accepted <- result.try(receive(link, 1))
+  case accepted {
+    <<1>> -> {
+      use remaining <- result.try(remaining(link))
+      native.upgrade_tls(link.socket, host, tls, remaining)
+      |> result.map(fn(socket) { Link(..link, socket:) })
+      |> result.map_error(fn(error) {
+        case error {
+          native.TimedOut -> Timeout
+          native.Closed -> ConnectionFailed("TLS: closed")
+          native.Failed(reason) -> ConnectionFailed("TLS: " <> reason)
         }
       })
-      case chosen {
-        _ if chosen == vencrypt_x509_none || chosen == vencrypt_tls_none ->
-          security_result(link, version)
-        1 -> security_result(link, version)
-        _
-          if chosen == vencrypt_x509_vnc
-          || chosen == vencrypt_tls_vnc
-          || chosen == 2
-        -> {
-          use _ <- result.try(vnc_auth(link, password(config.credentials)))
-          security_result(link, version)
-        }
-        _ -> {
-          let #(username, password) = case config.credentials {
-            Account(username:, password:) -> #(username, password)
-            _ -> #("", password(config.credentials))
-          }
-          let username = bit_array.from_string(username)
-          let password = bit_array.from_string(password)
-          use _ <- result.try(send(
-            link,
-            bit_array.concat([
-              <<bit_array.byte_size(username):32>>,
-              <<bit_array.byte_size(password):32>>,
-              username,
-              password,
-            ]),
-          ))
-          security_result(link, version)
-        }
-      }
     }
+    _ -> Error(AuthenticationFailed("server declined the TLS subtype"))
   }
 }
 
-/// The verification and whether the TLS is anonymous, for TLS subtypes.
-fn tls_mode(
-  subtype: Int,
-  config: Config,
-) -> Option(#(native.Verification, Bool)) {
-  let x509 =
-    subtype == vencrypt_x509_none
-    || subtype == vencrypt_x509_vnc
-    || subtype == vencrypt_x509_plain
-  let anonymous =
-    subtype == vencrypt_tls_none
-    || subtype == vencrypt_tls_vnc
-    || subtype == vencrypt_tls_plain
-  case x509, anonymous {
-    True, _ -> Some(#(verification(config.encryption), False))
-    _, True -> Some(#(native.VerifyNone, True))
-    _, _ -> None
+fn plain_auth(link: Link, credentials: Credentials) -> Result(Nil, Error) {
+  let username = case credentials {
+    Account(username:, ..) -> bit_array.from_string(username)
+    NoCredentials | Password(_) -> <<>>
   }
-}
-
-fn verification(encryption: Encryption) -> native.Verification {
-  case encryption {
-    Required(verification) -> native_verification(verification)
-    Opportunistic | Disabled -> native.VerifyNone
-  }
-}
-
-fn native_verification(verification: TlsVerification) -> native.Verification {
-  case verification {
-    SystemCertificates -> native.VerifyPeer(native.SystemCertificates)
-    CaCertificateFile(path) -> native.VerifyPeer(native.CaCertificateFile(path))
-    Unverified -> native.VerifyNone
-  }
-}
-
-fn upgrade(
-  link: Link,
-  config: Config,
-  verification: native.Verification,
-  anonymous: Bool,
-) -> Result(Link, Error) {
-  use remaining <- result.try(remaining(link))
-  native.upgrade_tls(
-    link.socket,
-    verification,
-    Some(config.host),
-    anonymous,
-    remaining,
-  )
-  |> result.map(fn(socket) { Link(..link, socket:) })
-  |> result.map_error(fn(reason) {
-    case reason {
-      "timeout" -> Timeout
-      _ -> ConnectionFailed("TLS: " <> reason)
-    }
-  })
+  let password = bit_array.from_string(password(credentials))
+  send(link, <<
+    bit_array.byte_size(username):32,
+    bit_array.byte_size(password):32,
+    username:bits,
+    password:bits,
+  >>)
 }
 
 fn words(bytes: BitArray, acc: List(Int)) -> List(Int) {
@@ -559,11 +544,11 @@ fn remaining(link: Link) -> Result(Int, Error) {
   }
 }
 
-fn socket_error(reason: String) -> Error {
-  case reason {
-    "timeout" -> Timeout
-    "closed" -> ConnectionFailed("the server closed the connection")
-    _ -> ConnectionFailed(reason)
+fn socket_error(error: native.SocketError) -> Error {
+  case error {
+    native.TimedOut -> Timeout
+    native.Closed -> ConnectionFailed("the server closed the connection")
+    native.Failed(reason) -> ConnectionFailed(reason)
   }
 }
 
