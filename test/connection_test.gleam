@@ -293,6 +293,42 @@ pub fn a_drop_answers_a_resize_and_a_screenshot_test() {
   assert process.receive(still, 5000) == Ok(Error(dropped))
 }
 
+// --- Bad messages -----------------------------------------------------------
+
+pub fn a_bad_message_leaves_the_clipboard_before_it_test() {
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(wire.pointer_event(0, 1, 1)),
+        Send(<<3, 0:24, 4:32, "kept":utf8, 99>>),
+      ]),
+    ])
+  let desktop = supervise(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(events, 5000) == Ok(event.ClipboardChanged("kept"))
+  let assert Ok(event.Disconnected(error.ProtocolViolation(_))) =
+    process.receive(events, 5000)
+  assert waldo.clipboard(desktop) == Ok(Some("kept"))
+}
+
+pub fn a_bad_message_after_a_screenshot_answers_it_once_test() {
+  let answer =
+    bit_array.append(scripted.update([scripted.square(4, new)]), <<99>>)
+  let config =
+    scripted.config([
+      list.append(first_screen(), [Await(scripted.full_request), Send(answer)]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let assert Ok(_) = waldo.screenshot(desktop)
+  let leftover =
+    process.new_selector()
+    |> process.select_other(fn(message) { message })
+    |> process.selector_receive(500)
+  assert leftover == Error(Nil)
+}
+
 // --- Input -----------------------------------------------------------------
 
 /// Runs `call` and checks that it sends exactly `events`.
