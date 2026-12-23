@@ -138,8 +138,9 @@ pub fn with_timeout(desktop: Desktop, timeout: Int) -> Desktop {
 ///
 /// What was sent before still goes out first. If the server reads slowly or
 /// has stopped reading, that can take longer than the operation timeout:
-/// `close` then returns, and the connection ends later by itself, within
-/// minutes, whatever the server sends meanwhile.
+/// `close` then returns, and the connection ends later by itself: once the
+/// server has taken everything, or within minutes after it stops reading,
+/// whatever it sends meanwhile.
 pub fn close(desktop: Desktop) -> Nil {
   let _ = call(desktop, session.Close)
   Nil
