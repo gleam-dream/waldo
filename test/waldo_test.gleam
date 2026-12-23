@@ -274,6 +274,8 @@ pub fn text_becomes_keys_test() {
   }
   assert keysyms("aé€\n") == Ok([0x61, 0xe9, 0x010020ac, 0xff0d])
   assert keysyms("") == Ok([])
+  // Characters up to U+00FF are their own number.
+  assert keysyms("\u{a0}\u{ff}\u{100}") == Ok([0xa0, 0xff, 0x01000100])
   // A Windows line end is one Enter; an accent of its own is a key of its own.
   assert keysyms("\r\n\r\t") == Ok([0xff0d, 0xff0d, 0xff09])
   assert keysyms("e\u{301}") == Ok([0x65, 0x01000301])
@@ -404,15 +406,16 @@ pub fn a_control_character_without_a_key_is_refused_test() {
 /// The ranges are checked, not whether X11 names a key there.
 pub fn a_number_outside_the_keysym_ranges_is_refused_test() {
   let refused = [
-    -1, 0, 0x1f, 0x7f, 0x9f, 0x01000000, 0x010000ff, 0x0100d800, 0x0100dfff,
-    0x01110000, 0x01ffffff, 0x20000000,
+    -1, 0, 0x1f, 0x7f, 0x9f, 0x10000, 0xffffff, 0x01000000, 0x010000ff,
+    0x0100d800, 0x0100dfff, 0x01110000, 0x01ffffff, 0x02000000, 0x0fffffff,
+    0x20000000,
   ]
   list.each(refused, fn(value) {
     assert key.from_keysym(value) == Error(Nil)
   })
   let accepted = [
-    0x20, 0x7e, 0xa0, 0xffffff, 0x01000100, 0x0100d7ff, 0x0100e000, 0x0110ffff,
-    0x02000000, 0x1008ff13, 0x1fffffff,
+    0x20, 0x7e, 0xa0, 0xffff, 0x01000100, 0x0100d7ff, 0x0100e000, 0x0110ffff,
+    0x10000000, 0x1008ff13, 0x1fffffff,
   ]
   list.each(accepted, fn(value) {
     assert key.from_keysym(value) |> result.map(key.keysym) == Ok(value)

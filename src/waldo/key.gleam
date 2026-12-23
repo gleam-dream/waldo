@@ -116,22 +116,24 @@ const unicode = 0x01000000
 /// The key of any other X11 keysym, such as `0x1008ff13`, which raises the
 /// volume.
 ///
-/// An error for a number outside the ranges that X11 has for keysyms: the code
-/// of a control character, a number above `0x1fffffff`, and in the Unicode
-/// block, `0x01000000` to `0x01ffffff`, all that is no character from U+0100
-/// on. Whether X11 names a key at a number inside them is not checked.
+/// An error for a number outside the ranges that X11 has for keysyms:
 ///
-/// X11 has older numbers for some of those characters: `from_keysym(0x20ac)` and `character("€")` are
-/// different keys, because the server receives different numbers.
+/// - `0x20` to `0xffff`, without the control characters `0x7f` to `0x9f`
+/// - `0x01000100` to `0x0110ffff`, the characters from U+0100 on
+/// - `0x10000000` to `0x1fffffff`, the keys that vendors added
+///
+/// Whether X11 names a key at a number inside them is not checked.
+///
+/// X11 has older numbers for some characters: `from_keysym(0x20ac)` and
+/// `character("€")` are different keys, because the server receives different
+/// numbers.
 pub fn from_keysym(value: Int) -> Result(Key, Nil) {
   let is_keysym = case value {
-    _ if value < 0x20 || value > 0x1fffffff -> False
-    _ if value >= 0x7f && value <= 0x9f -> False
-    _ if value >= unicode && value <= 0x01ffffff -> {
-      let codepoint = value - unicode
-      codepoint >= 0x100 && string.utf_codepoint(codepoint) |> result.is_ok
-    }
-    _ -> True
+    _ if value < 0x20 || value >= 0x7f && value <= 0x9f -> False
+    _ if value <= 0xffff -> True
+    _ if value >= 0x01000100 && value <= 0x0110ffff ->
+      string.utf_codepoint(value - unicode) |> result.is_ok
+    _ -> value >= 0x10000000 && value <= 0x1fffffff
   }
   case is_keysym {
     True -> Ok(Key(value))
