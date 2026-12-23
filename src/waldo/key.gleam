@@ -148,8 +148,9 @@ fn single(name: String) -> Result(Key, Nil) {
 }
 
 /// `text` split into code points, each as a one-character string, the way
-/// typing sends it.
+/// typing sends it. A Windows line end is one line feed.
 pub fn characters(text: String) -> List(String) {
-  string.to_utf_codepoints(text)
+  string.replace(text, "\r\n", "\n")
+  |> string.to_utf_codepoints
   |> list.map(fn(codepoint) { string.from_utf_codepoints([codepoint]) })
 }

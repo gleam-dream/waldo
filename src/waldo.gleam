@@ -295,8 +295,8 @@ fn button_mask(button: Button) -> Int {
 
 // --- Keyboard --------------------------------------------------------------
 
-/// Types `text` one character at a time. Line feeds press Enter and tabs
-/// press Tab.
+/// Types `text` one character at a time. A line end (`"\n"`, `"\r\n"` or
+/// `"\r"`) presses Enter once and a tab presses Tab.
 pub fn type_text(desktop: Desktop, text: String) -> Result(Nil, Error) {
   let steps =
     key.characters(text)
