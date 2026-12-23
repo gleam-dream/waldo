@@ -1,0 +1,300 @@
+//// What a connection does with exact orders of messages, against scripted
+//// servers.
+
+import gleam/bit_array
+import gleam/erlang/process
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/otp/static_supervisor as supervisor
+import scripted.{Await, Drop, Receive, Send, Tell}
+import waldo
+import waldo/error
+import waldo/event
+import waldo/internal/protocol/wire
+
+const old = <<255, 0, 0, 0>>
+
+const new = <<0, 255, 0, 0>>
+
+fn first_screen() -> List(scripted.Step) {
+  list.append(scripted.log_in(), [
+    Send(scripted.update([scripted.square(4, old)])),
+  ])
+}
+
+/// The one colour of a screenshot that has only one.
+fn screen_colour(desktop: waldo.Desktop) -> BitArray {
+  let assert Ok(shot) = waldo.screenshot(desktop)
+  let assert Ok(first) = bit_array.slice(shot.pixels, 0, 3)
+  assert shot.pixels == bit_array.concat(list.repeat(<<first:bits, 255>>, 16))
+  first
+}
+
+// --- Which update answers a screenshot --------------------------------------
+
+pub fn a_screenshot_during_a_wait_needs_a_whole_screen_test() {
+  let waiting = process.new_subject()
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(scripted.incremental_request),
+        Tell(waiting),
+        Await(scripted.full_request),
+        // The answer to the wait's older request: part of the screen.
+        Send(scripted.update([scripted.square(1, new)])),
+        Send(scripted.update([scripted.square(4, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let still =
+    scripted.in_background(fn() { waldo.wait_until_still(desktop, 200, 5000) })
+  let assert Ok(Nil) = process.receive(waiting, 5000)
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  assert process.receive(still, 5000) == Ok(Ok(waldo.Still))
+  waldo.close(desktop)
+}
+
+pub fn an_update_begun_before_a_screenshot_never_answers_it_test() {
+  let events = process.new_subject()
+  let subscribed = process.new_subject()
+  let whole_old = scripted.update([scripted.square(4, old)])
+  let assert <<start:bytes-size(9), rest:bits>> = whole_old
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(scripted.incremental_request),
+        Tell(subscribed),
+        // In one packet, so the bell's event says that the update has begun.
+        Send(<<2, start:bits>>),
+        Await(scripted.full_request),
+        Send(rest),
+        Send(scripted.update([scripted.square(4, new)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let still =
+    scripted.in_background(fn() { waldo.wait_until_still(desktop, 200, 5000) })
+  let assert Ok(Nil) = process.receive(subscribed, 5000)
+  assert process.receive(events, 5000) == Ok(event.Bell)
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  assert process.receive(still, 5000) == Ok(Ok(waldo.Still))
+  waldo.close(desktop)
+}
+
+pub fn an_update_without_pixels_is_asked_for_again_test() {
+  let size = <<0:32, 4:16, 4:16, -223:32>>
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(scripted.full_request),
+        Send(scripted.update([size])),
+        Receive(scripted.incremental_request),
+        Send(scripted.update([scripted.square(4, new)])),
+        // Known by now, so asked for at once.
+        Await(scripted.full_request),
+        Send(scripted.update([size])),
+        Receive(scripted.incremental_request),
+        Send(scripted.update([scripted.square(4, old)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  assert screen_colour(desktop) == <<255, 0, 0>>
+  waldo.close(desktop)
+}
+
+// --- Resizing ---------------------------------------------------------------
+
+fn resize_request(w: Int, h: Int) -> BitArray {
+  wire.set_desktop_size(w, h, [
+    wire.Screen(id: 7, x: 0, y: 0, w:, h:, flags: 9),
+  ])
+}
+
+fn resizable_screen() -> BitArray {
+  scripted.update([
+    scripted.desktop_size(0, 0, 4, 4),
+    scripted.square(4, old),
+  ])
+}
+
+pub fn a_resize_before_the_first_screen_waits_for_it_test() {
+  let sent = process.new_subject()
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        // The pointer moves once the client has asked to resize.
+        Await(wire.pointer_event(0, 1, 1)),
+        Send(resizable_screen()),
+        Receive(resize_request(8, 2)),
+        Receive(scripted.full_request),
+        Tell(sent),
+        Send(scripted.update([scripted.desktop_size(1, 0, 8, 2)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  // Gives up on the answer, but the request has been handed over.
+  assert waldo.resize(waldo.with_timeout(desktop, 0), 8, 2)
+    == Error(error.Timeout)
+  assert waldo.resize(desktop, 9, 9)
+    == Error(error.ResizeRefused("a resize is in progress"))
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  let assert Ok(Nil) = process.receive(sent, 5000)
+  assert process.receive(events, 5000) == Ok(event.Resized(8, 2))
+  assert waldo.info(desktop) == Ok(waldo.Info(8, 2, "test"))
+  waldo.close(desktop)
+}
+
+pub fn a_resize_the_server_refuses_test() {
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(resizable_screen()),
+        Await(resize_request(8, 2)),
+        Send(scripted.update([scripted.desktop_size(1, 1, 4, 4)])),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  assert waldo.resize(desktop, 8, 2)
+    == Error(error.ResizeRefused("resizing is administratively prohibited"))
+  assert waldo.info(desktop) == Ok(waldo.Info(4, 4, "test"))
+  waldo.close(desktop)
+}
+
+pub fn a_server_that_cannot_resize_test() {
+  let assert Ok(desktop) = waldo.connect(scripted.config([first_screen()]))
+  assert waldo.resize(desktop, 8, 2)
+    == Error(error.NotSupported("desktop resizing"))
+  waldo.close(desktop)
+}
+
+pub fn a_drop_answers_a_resize_and_a_screenshot_test() {
+  let config =
+    scripted.config([
+      list.append(scripted.log_in(), [
+        Send(resizable_screen()),
+        Await(resize_request(8, 2)),
+        Await(wire.pointer_event(0, 1, 1)),
+        Drop,
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let resized = scripted.in_background(fn() { waldo.resize(desktop, 8, 2) })
+  let shot = scripted.in_background(fn() { waldo.screenshot(desktop) })
+  let still =
+    scripted.in_background(fn() {
+      waldo.wait_until_still(desktop, 60_000, 60_000)
+    })
+  process.sleep(50)
+  let _ = waldo.move(desktop, 1, 1)
+  let dropped = error.Disconnected("the server closed the connection")
+  assert process.receive(resized, 5000) == Ok(Error(dropped))
+  assert process.receive(shot, 5000) == Ok(Error(dropped))
+  assert process.receive(still, 5000) == Ok(Error(dropped))
+}
+
+// --- Names ------------------------------------------------------------------
+
+pub fn a_new_desktop_name_test() {
+  let named = fn(bytes) {
+    let length = bit_array.byte_size(bytes)
+    scripted.update([<<0:64, -307:32, length:32, bytes:bits>>])
+  }
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(wire.pointer_event(0, 1, 1)),
+        Send(named(<<"été":utf8>>)),
+        Send(named(<<0xe9, "t":utf8, 0xe9>>)),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(events, 5000) == Ok(event.Renamed("été"))
+  assert process.receive(events, 5000) == Ok(event.Renamed("été"))
+  waldo.close(desktop)
+}
+
+// --- Supervised -------------------------------------------------------------
+
+fn supervise(config) -> waldo.Desktop {
+  let name = process.new_name("waldo_supervised")
+  let assert Ok(_) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(waldo.supervised(config, name))
+    |> supervisor.start
+  waldo.named(name, 5000)
+}
+
+pub fn a_connection_between_logins_answers_what_it_can_test() {
+  // A login that fails each time.
+  let refuse =
+    list.append(scripted.version("008"), [
+      Send(<<0>>),
+      Send(<<2:32, "no":utf8>>),
+    ])
+  let desktop = supervise(scripted.config(list.repeat(refuse, 10)))
+  let unavailable =
+    error.Disconnected("reconnecting after: authentication failed: no")
+  assert waldo.info(desktop) == Error(unavailable)
+  assert waldo.move(desktop, 1, 1) == Error(unavailable)
+  assert waldo.set_clipboard(desktop, "x") == Error(unavailable)
+  assert waldo.resize(desktop, 1, 1) == Error(unavailable)
+  let assert Error(shot) = waldo.screenshot(desktop)
+  assert shot == unavailable
+  assert waldo.wait_until_still(desktop, 1, 1) == Error(unavailable)
+  assert waldo.clipboard(desktop) == Ok(None)
+  waldo.close(desktop)
+  assert waldo.info(desktop)
+    == Error(error.Disconnected("the connection is not running"))
+}
+
+pub fn a_reconnect_keeps_the_clipboard_and_the_subscribers_test() {
+  let lost = [
+    Await(wire.pointer_event(0, 1, 1)),
+    Send(<<3, 0:24, 4:32, "kept":utf8>>),
+    Drop,
+  ]
+  let config =
+    scripted.config([
+      list.append(first_screen(), lost),
+      list.append(first_screen(), [
+        Await(wire.pointer_event(0, 2, 2)),
+        Send(<<2>>),
+      ]),
+    ])
+  let desktop = supervise(config)
+  let events = process.new_subject()
+  let removed = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  let assert Ok(Nil) = waldo.subscribe(desktop, removed)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(events, 5000) == Ok(event.ClipboardChanged("kept"))
+  let dropped = error.Disconnected("the server closed the connection")
+  assert process.receive(events, 5000) == Ok(event.Disconnected(dropped))
+  // Between logins, if this machine is quick enough; the same after.
+  let late = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, late)
+  waldo.unsubscribe(desktop, removed)
+  assert waldo.clipboard(desktop) == Ok(Some("kept"))
+  assert process.receive(events, 5000) == Ok(event.Reconnected)
+  let assert Ok(Nil) = waldo.move(desktop, 2, 2)
+  assert process.receive(events, 5000) == Ok(event.Bell)
+  assert drain(late, [])
+    |> list.filter(fn(seen) { seen != event.Reconnected })
+    == [event.Bell]
+  assert list.contains(drain(removed, []), event.Bell) == False
+  waldo.close(desktop)
+}
+
+fn drain(events, seen) {
+  case process.receive(events, 100) {
+    Ok(received) -> drain(events, [received, ..seen])
+    Error(Nil) -> list.reverse(seen)
+  }
+}
