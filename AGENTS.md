@@ -16,7 +16,7 @@
 ## Constraints
 
 - Protocol rules live in Gleam. `src/waldo_ffi.erl` only binds sockets, TLS, zlib, crypto and binary helpers.
-- Only the connection process touches a socket or a zlib stream. Calls go through `call` in `src/waldo.gleam`, never `process.call`.
+- One process at a time touches a socket: the connection, or the login process that hands it over (ADR 5). Only the connection touches a zlib stream. Calls go through `call` in `src/waldo.gleam`, never `process.call`.
 - A behaviour that differs between servers is checked against a real server in `dev/live` before it is claimed.
 
 ## README snippets

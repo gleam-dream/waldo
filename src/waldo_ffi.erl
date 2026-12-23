@@ -7,9 +7,16 @@
 -export([
     connect/3,
     send/2,
+    unsent/1,
+    limit_sends/2,
+    unlimit_sends/1,
     recv/3,
+    pause/1,
+    read/2,
+    resume/2,
     activate/1,
     close/1,
+    give/2,
     upgrade_tls/4,
     classify/1,
     inflate_open/0,
@@ -25,7 +32,8 @@
     rgb_to_rgbx/1,
     latin1_to_string/1,
     monotonic_ms/0,
-    send_to_name/2
+    send_to_name/2,
+    send_named/3
 ]).
 
 %% A socket is {tcp, Port} or {tls, SslSocket}, opaque to Gleam.
@@ -48,12 +56,70 @@ connect(Host, Port, Timeout) ->
 send({tcp, S}, Data) -> result(gen_tcp:send(S, Data));
 send({tls, S}, Data) -> result(ssl:send(S, Data)).
 
+%% Bytes accepted by send that the network has not taken yet. A send blocks
+%% while there are many. A closed socket holds none; sending says why.
+unsent({tcp, S}) -> unsent_bytes(inet:getstat(S, [send_pend]));
+unsent({tls, S}) -> unsent_bytes(ssl:getstat(S, [send_pend])).
+
+unsent_bytes({ok, [{send_pend, Bytes}]}) -> Bytes;
+unsent_bytes({error, _}) -> 0.
+
+%% Until unlimit_sends, a send fails after Timeout, and a close drops what is
+%% unsent. Without this both can wait minutes for a server that stopped reading.
+limit_sends(Socket, Timeout) ->
+    set_options(Socket, [
+        {send_timeout, Timeout}, {send_timeout_close, true}, {linger, {true, 0}}
+    ]).
+
+unlimit_sends(Socket) ->
+    set_options(Socket, [
+        {send_timeout, infinity}, {send_timeout_close, false}, {linger, {false, 0}}
+    ]).
+
+%% A closed socket takes no options; its next use says why.
+set_options({tcp, S}, Options) ->
+    _ = inet:setopts(S, Options),
+    nil;
+set_options({tls, S}, Options) ->
+    _ = ssl:setopts(S, Options),
+    nil.
+
 recv(_Socket, 0, _Timeout) ->
     {ok, <<>>};
 recv({tcp, S}, Length, Timeout) ->
     received(gen_tcp:recv(S, Length, Timeout));
 recv({tls, S}, Length, Timeout) ->
     received(ssl:recv(S, Length, Timeout)).
+
+%% Stops the socket's messages and returns the data of those already here.
+pause(Socket) ->
+    _ = case Socket of
+        {tcp, S} -> inet:setopts(S, [{active, false}]);
+        {tls, S} -> ssl:setopts(S, [{active, false}])
+    end,
+    iolist_to_binary(queued_data()).
+
+queued_data() ->
+    receive
+        {tcp, _, Data} -> [Data | queued_data()];
+        {ssl, _, Data} -> [Data | queued_data()]
+    after 0 -> []
+    end.
+
+%% Whatever a paused socket has, or the first bytes within Timeout.
+read({tcp, S}, Timeout) -> received(gen_tcp:recv(S, 0, Timeout));
+read({tls, S}, Timeout) -> received(ssl:recv(S, 0, Timeout)).
+
+%% Hands Data, read while paused, to the calling process as the socket's next
+%% message. The socket is activated again when that message is handled.
+resume(Socket, <<>>) ->
+    activate(Socket);
+resume({tcp, S}, Data) ->
+    self() ! {tcp, S, Data},
+    {ok, nil};
+resume({tls, S}, Data) ->
+    self() ! {ssl, S, Data},
+    {ok, nil}.
 
 activate({tcp, S}) -> result(inet:setopts(S, [{active, once}]));
 activate({tls, S}) -> result(ssl:setopts(S, [{active, once}])).
@@ -64,6 +130,10 @@ close({tcp, S}) ->
 close({tls, S}) ->
     _ = ssl:close(S),
     nil.
+
+%% Makes Pid the owner of the socket, which then closes when Pid ends.
+give({tcp, S}, Pid) -> result(gen_tcp:controlling_process(S, Pid));
+give({tls, S}, Pid) -> result(ssl:controlling_process(S, Pid)).
 
 %% Tls is anonymous or {certificate, Verification}, a waldo/config
 %% TlsVerification.
@@ -162,9 +232,13 @@ send_to_name(Name, Message) ->
         undefined ->
             {error, nil};
         Pid ->
-            Pid ! {Name, Message},
+            send_named(Pid, Name, Message),
             {ok, nil}
     end.
+
+send_named(Pid, Name, Message) ->
+    Pid ! {Name, Message},
+    nil.
 
 result(ok) -> {ok, nil};
 result({error, Reason}) -> {error, reason(Reason)}.

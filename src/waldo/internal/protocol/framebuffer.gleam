@@ -65,6 +65,7 @@ pub fn put(
 }
 
 /// Copies the `w` by `h` area at `source_x`, `source_y` to `x`, `y`.
+/// Fails when part of that area is outside the framebuffer.
 pub fn copy(
   framebuffer: Framebuffer,
   source_x: Int,
@@ -73,8 +74,14 @@ pub fn copy(
   y: Int,
   w: Int,
   h: Int,
-) -> Framebuffer {
-  put(framebuffer, x, y, w, h, region(framebuffer, source_x, source_y, w, h))
+) -> Result(Framebuffer, Nil) {
+  case source_x + w <= framebuffer.width && source_y + h <= framebuffer.height {
+    True ->
+      region(framebuffer, source_x, source_y, w, h)
+      |> put(framebuffer, x, y, w, h, _)
+      |> Ok
+    False -> Error(Nil)
+  }
 }
 
 /// Reads the `w` by `h` area at `x`, `y`; the area must lie inside.
