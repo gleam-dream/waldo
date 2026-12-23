@@ -11,6 +11,7 @@ import waldo
 import waldo/error
 import waldo/event
 import waldo/internal/protocol/wire
+import waldo/key
 
 const old = <<255, 0, 0, 0>>
 
@@ -194,6 +195,70 @@ pub fn a_drop_answers_a_resize_and_a_screenshot_test() {
   assert process.receive(resized, 5000) == Ok(Error(dropped))
   assert process.receive(shot, 5000) == Ok(Error(dropped))
   assert process.receive(still, 5000) == Ok(Error(dropped))
+}
+
+// --- Input -----------------------------------------------------------------
+
+/// Runs `call` and checks that it sends exactly `events`.
+fn sends(
+  events: List(BitArray),
+  call: fn(waldo.Desktop) -> Result(Nil, error.Error),
+) -> Nil {
+  let sent = process.new_subject()
+  // The marker shows that nothing else came before it.
+  let marker = wire.key_event(True, 0x7a)
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Receive(bit_array.concat(list.append(events, [marker]))),
+        Tell(sent),
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let assert Ok(Nil) = call(desktop)
+  let assert Ok(Nil) = waldo.key_down(desktop, key.Keysym(0x7a))
+  assert process.receive(sent, 5000) == Ok(Nil)
+  waldo.close(desktop)
+}
+
+pub fn clicks_test() {
+  let click = fn(mask) {
+    [wire.pointer_event(mask, 1, 2), wire.pointer_event(0, 1, 2)]
+  }
+  let move = wire.pointer_event(0, 1, 2)
+  sends([move, ..click(1)], waldo.click(_, 1, 2))
+  sends([move, ..click(4)], waldo.right_click(_, 1, 2))
+  sends([move, ..list.append(click(1), click(1))], waldo.double_click(_, 1, 2))
+  sends([move, ..click(2)], waldo.click_with(_, 1, 2, waldo.MiddleButton, 0))
+  sends([move, ..click(16)], waldo.scroll(_, 1, 2, waldo.ScrollDown, 1))
+}
+
+pub fn a_held_button_stays_down_while_the_pointer_moves_test() {
+  sends(
+    [
+      wire.pointer_event(2, 0, 0),
+      wire.pointer_event(2, 3, 1),
+      wire.pointer_event(0, 3, 1),
+    ],
+    fn(desktop) {
+      let assert Ok(Nil) = waldo.press_button(desktop, waldo.MiddleButton)
+      let assert Ok(Nil) = waldo.move(desktop, 3, 1)
+      waldo.release_button(desktop, waldo.MiddleButton)
+    },
+  )
+}
+
+pub fn keys_release_in_reverse_order_test() {
+  let control = key.keysym(key.Control)
+  let chord = [
+    wire.key_event(True, control),
+    wire.key_event(True, 0x63),
+    wire.key_event(False, 0x63),
+    wire.key_event(False, control),
+  ]
+  sends(chord, waldo.press(_, "ctrl+c"))
+  sends(chord, waldo.press_keys(_, [key.Control, key.Character("c")]))
+  sends([wire.key_event(False, control)], waldo.key_up(_, key.Control))
 }
 
 // --- Compressed rectangles --------------------------------------------------

@@ -102,6 +102,17 @@ pub fn raw_waits_for_all_pixels_test() {
     == Parsed(<<red:bits, blue:bits>>, <<9>>)
 }
 
+pub fn screen_layout_test() {
+  let first = <<2, 0:24, 1:32, 2:16, 3:16, 4:16, 5:16, 6:32>>
+  let second = <<7:32, 8:16, 9:16, 10:16, 11:16, 12:32>>
+  let screens = [
+    wire.Screen(id: 1, x: 2, y: 3, w: 4, h: 5, flags: 6),
+    wire.Screen(id: 7, x: 8, y: 9, w: 10, h: 11, flags: 12),
+  ]
+  assert wire.screens(<<first:bits, second:bits, 9>>) == Parsed(screens, <<9>>)
+  assert wire.screens(first) == NeedMore
+}
+
 pub fn copy_rect_test() {
   assert decode.copy_rect(<<1:16, 2:16, 9>>) == Parsed(#(1, 2), <<9>>)
   assert decode.copy_rect(<<1:16, 2>>) == NeedMore
