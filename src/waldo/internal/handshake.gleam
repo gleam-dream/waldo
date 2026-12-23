@@ -100,7 +100,10 @@ pub fn run(config: Config) -> Result(Session, Error) {
     |> result.map_error(socket_error),
   )
   case login(Link(socket, deadline), config) {
-    Ok(session) -> Ok(session)
+    Ok(session) -> {
+      native.unlimit_sends(session.socket)
+      Ok(session)
+    }
     Error(error) -> {
       native.close(socket)
       Error(error)
@@ -527,8 +530,15 @@ fn words(bytes: BitArray, acc: List(Int)) -> List(Int) {
 // --- Socket helpers --------------------------------------------------------
 
 fn send(link: Link, data: BitArray) -> Result(Nil, Error) {
+  use left <- result.try(remaining(link))
+  native.limit_sends(link.socket, left)
   native.send(link.socket, data)
-  |> result.map_error(ConnectionFailed)
+  |> result.map_error(fn(reason) {
+    case remaining(link) {
+      Ok(_) -> ConnectionFailed(reason)
+      Error(timeout) -> timeout
+    }
+  })
 }
 
 fn receive(link: Link, length: Int) -> Result(BitArray, Error) {
