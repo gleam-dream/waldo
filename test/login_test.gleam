@@ -322,3 +322,80 @@ pub fn a_server_that_reads_slowly_stays_connected_test() {
 pub fn a_tls_server_that_reads_slowly_stays_connected_test() {
   a_server_that_reads_slowly(True)
 }
+
+// --- Servers that write while the client waits for them --------------------
+
+/// The server reads the start of the clipboard, plays `steps` and only then
+/// reads the rest, with the message behind it.
+fn a_server_that_writes_first(
+  tls: Bool,
+  steps: List(Step),
+) -> #(waldo.Desktop, Result(Nil, error.Error)) {
+  let text = string.repeat("x", 12_000_000)
+  let assert <<first:bytes-size(1), rest:bits>> = wire.client_cut_text(text)
+  let desktop =
+    connect_with_a_short_limit(
+      tls,
+      list.flatten([
+        [Receive(first)],
+        steps,
+        [Receive(bit_array.append(rest, wire.pointer_event(0, 1, 1)))],
+        [Send(server_text("done"))],
+      ]),
+    )
+  let assert Ok(Nil) = waldo.set_clipboard(desktop, text)
+  #(desktop, waldo.move(desktop, 1, 1))
+}
+
+fn server_text(text: String) -> BitArray {
+  <<3, 0:24, bit_array.byte_size(<<text:utf8>>):32, text:utf8>>
+}
+
+/// A clipboard of `size` megabytes, in parts: Erlang returns at once from a
+/// single send, whatever its size.
+fn megabytes(size: Int) -> List(Step) {
+  let part = Send(<<string.repeat("y", 1_000_000):utf8>>)
+  [Send(<<3, 0:24, { size * 1_000_000 }:32>>), ..list.repeat(part, size)]
+}
+
+fn a_server_that_writes_much(tls: Bool) -> Nil {
+  let #(desktop, moved) = a_server_that_writes_first(tls, megabytes(30))
+  assert moved == Ok(Nil)
+  // What came during the wait is handled, and what comes later follows it.
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  assert last_text(events) == "done"
+  waldo.close(desktop)
+}
+
+fn last_text(events: process.Subject(event.Event)) -> String {
+  let assert Ok(event.ClipboardChanged(text)) =
+    process.receive(events, 3 * second)
+  case text {
+    "done" -> text
+    _ -> last_text(events)
+  }
+}
+
+pub fn a_server_that_writes_much_before_it_reads_test() {
+  a_server_that_writes_much(False)
+}
+
+pub fn a_tls_server_that_writes_much_before_it_reads_test() {
+  a_server_that_writes_much(True)
+}
+
+/// Any byte from the server starts the limit of one second again.
+pub fn a_server_that_writes_now_and_then_test() {
+  let ring = [Send(<<2>>), Sleep(400)]
+  let steps = list.flatten(list.repeat(ring, 6))
+  let #(desktop, moved) = a_server_that_writes_first(False, steps)
+  assert moved == Ok(Nil)
+  waldo.close(desktop)
+}
+
+/// The connection keeps only so much for later.
+pub fn a_server_that_writes_too_much_before_it_reads_test() {
+  let #(_, moved) = a_server_that_writes_first(False, megabytes(100))
+  assert moved == Error(error.Disconnected("the server stopped reading"))
+}
