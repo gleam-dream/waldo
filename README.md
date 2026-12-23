@@ -50,9 +50,10 @@ pub fn tour(config: Config) -> Result(BitArray, Error) {
 | Clipboard | `set_clipboard`, `clipboard`, and `ClipboardChanged` events                                          |
 | Desktop   | `resize` (servers with ExtendedDesktopSize), `Resized` and `Renamed` events, `Bell`                  |
 
-Every operation returns a `Result` with a typed `waldo/error.Error` and waits
-at most the configured timeout (`wait_until_still`: its own limit plus that
-timeout). None of them crashes the caller.
+Every operation but `close` and `unsubscribe` returns a `Result` with a typed
+`waldo/error.Error`. All wait at most the configured timeout
+(`wait_until_still`: its own limit plus that timeout), and none crashes the
+caller.
 
 ### Screenshots for a model
 

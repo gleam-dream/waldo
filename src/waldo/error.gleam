@@ -6,7 +6,7 @@ pub type Error {
   /// The server did not answer within the configured time. For input this
   /// says nothing about whether the server applied it.
   Timeout
-  /// The server does not speak RFB 3.3, 3.7 or 3.8.
+  /// The server does not speak RFB 3, or not a VeNCrypt version waldo knows.
   UnsupportedServer(reason: String)
   /// None of the security types the server offers (RFB numbers) fits the
   /// credentials and the encryption setting.

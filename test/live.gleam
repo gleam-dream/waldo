@@ -3,6 +3,7 @@
 
 import gleam/erlang/process
 import gleam/io
+import gleam/list
 import gleam/option.{Some}
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
@@ -74,18 +75,6 @@ fn is_reconnected(received: event.Event) -> Bool {
   received == event.Reconnected
 }
 
-/// Connects once the server, just (re)started, accepts logins.
-fn connect_when_up(config: Config, tries: Int) -> waldo.Desktop {
-  case waldo.connect(config), tries {
-    Ok(desktop), _ -> desktop
-    Error(error), 0 -> panic as { "never came up: " <> string.inspect(error) }
-    Error(_), _ -> {
-      process.sleep(100)
-      connect_when_up(config, tries - 1)
-    }
-  }
-}
-
 fn step(label: String) -> Nil {
   io.println("live: " <> label)
 }
@@ -114,7 +103,7 @@ fn logins() -> Nil {
     #(15_904, NoCredentials),
   ]
   cases
-  |> each(fn(entry) {
+  |> list.each(fn(entry) {
     let assert Ok(desktop) =
       waldo.connect(Config(..server(entry.0), credentials: entry.1))
     let assert Ok(info) = waldo.info(desktop)
@@ -183,7 +172,7 @@ fn logins() -> Nil {
 fn screenshots() -> Nil {
   step("screenshots show the xterm on both servers")
   [15_900, 15_904]
-  |> each(fn(port) {
+  |> list.each(fn(port) {
     let assert Ok(desktop) = waldo.connect(server(port))
     let assert Ok(shot) = waldo.screenshot(desktop)
     assert shot.width == 800 && shot.height == 600
@@ -221,7 +210,7 @@ fn keyboard() -> Nil {
   step("an unknown chord sends nothing")
   let assert Error(error.InvalidChord(_)) = waldo.press(desktop, "ctrl+nope")
 
-  step("a screenshot after typing shows the typed text's effect")
+  step("a screenshot after typing is answered")
   let assert Ok(Nil) = waldo.type_text(desktop, "clear\n")
   let assert Ok(_) = waldo.screenshot(desktop)
   waldo.close(desktop)
@@ -237,7 +226,7 @@ fn timed(work: fn() -> a) -> #(a, Int) {
 fn stillness() -> Nil {
   step("an idle screen is still, and a screenshot right after is prompt")
   [15_900, 15_904]
-  |> each(fn(port) {
+  |> list.each(fn(port) {
     let assert Ok(desktop) = waldo.connect(server(port))
     let #(still, took) =
       timed(fn() { waldo.wait_until_still(desktop, 300, 5000) })
@@ -296,7 +285,7 @@ fn pointer() -> Nil {
     )
   })
 
-  step("drag, scroll, right and double click are accepted")
+  step("drag, scroll, double click and a held middle button are accepted")
   let assert Ok(Nil) = waldo.drag(desktop, #(10, 10), #(100, 80))
   let assert Ok(Nil) = waldo.scroll(desktop, 100, 100, waldo.ScrollDown, 3)
   let assert Ok(Nil) = waldo.double_click(desktop, 100, 100)
@@ -370,8 +359,7 @@ fn events_and_drops() -> Nil {
   waldo.close(desktop)
 
   step("a server drop reaches subscribers and callers")
-  let _ = sh("docker restart -t 0 waldo-drop")
-  let desktop = connect_when_up(server(15_905), 50)
+  let assert Ok(desktop) = waldo.connect(server(15_905))
   let events = process.new_subject()
   let assert Ok(Nil) = waldo.subscribe(desktop, events)
   let _ = sh("docker kill waldo-drop")
@@ -425,14 +413,4 @@ fn supervised_reconnect() -> Nil {
   let assert event.Reconnected = await_event(events, is_reconnected, 20_000)
   let assert Ok(_) = waldo.info(desktop)
   waldo.close(desktop)
-}
-
-fn each(items: List(a), run: fn(a) -> Nil) -> Nil {
-  case items {
-    [] -> Nil
-    [first, ..rest] -> {
-      run(first)
-      each(rest, run)
-    }
-  }
 }
