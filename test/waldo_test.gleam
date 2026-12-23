@@ -463,12 +463,13 @@ fn repeat(times: Int, body: fn() -> Nil) -> Nil {
 }
 
 fn count_bells(events: process.Subject(event.Event), seen: Int) -> Int {
-  case seen == sends {
-    True -> seen
-    False ->
-      case process.receive(events, 5000) {
-        Ok(event.Bell) -> count_bells(events, seen + 1)
-        _ -> seen
-      }
+  // Once all are in, only looks for one too many.
+  let wait = case seen < sends {
+    True -> 5000
+    False -> 100
+  }
+  case process.receive(events, wait) {
+    Ok(event.Bell) -> count_bells(events, seen + 1)
+    _ -> seen
   }
 }

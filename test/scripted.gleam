@@ -77,9 +77,19 @@ pub fn desktop_size(reason: Int, status: Int, w: Int, h: Int) -> BitArray {
   >>
 }
 
+/// A DesktopName rectangle.
+pub fn desktop_name(name: BitArray) -> BitArray {
+  <<0:64, -307:32, bit_array.byte_size(name):32, name:bits>>
+}
+
 /// Runs `call` in a process of its own; its answer arrives on the subject.
+/// Returns once the call waits for that answer, so that a connection has its
+/// request before anything the caller sends next.
 pub fn in_background(call: fn() -> a) -> Subject(a) {
   let answers = process.new_subject()
-  process.spawn(fn() { process.send(answers, call()) })
+  await_waiting(process.spawn(fn() { process.send(answers, call()) }))
   answers
 }
+
+@external(erlang, "scripted_ffi", "await_waiting")
+fn await_waiting(pid: process.Pid) -> Nil
