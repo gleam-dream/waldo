@@ -37,6 +37,9 @@ connect(Host, Port, Timeout) ->
         {active, false},
         {nodelay, true},
         {keepalive, true},
+        %% A peer that stops reading would block its connection for good.
+        {send_timeout, Timeout},
+        {send_timeout_close, true},
         {recbuf, 1048576},
         {buffer, 1048576}
     ],

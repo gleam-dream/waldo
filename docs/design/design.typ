@@ -251,6 +251,8 @@
           began after the capture asked serves it.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
+        [A send that the server does not take within the connect timeout ends
+          the session as a drop.],
         [On a drop every waiting caller is answered before the session state
           is discarded.],
         [A subscriber is forgotten when its process exits; a process that
