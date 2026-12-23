@@ -314,6 +314,19 @@ pub fn keys_release_in_reverse_order_test() {
   sends([wire.key_event(False, control)], waldo.key_up(_, key.Control))
 }
 
+pub fn a_line_end_is_one_enter_test() {
+  let typed = fn(keysyms) {
+    list.flat_map(keysyms, fn(keysym) {
+      [wire.key_event(True, keysym), wire.key_event(False, keysym)]
+    })
+  }
+  let enter = key.keysym(key.Enter)
+  sends(typed([0x61, enter, 0x62]), waldo.type_text(_, "a\r\nb"))
+  sends(typed([0x61, enter, 0x62]), waldo.type_text(_, "a\nb"))
+  sends(typed([enter, enter]), waldo.type_text(_, "\r\r"))
+  sends(typed([enter, enter]), waldo.type_text(_, "\n\r\n"))
+}
+
 // --- Compressed rectangles --------------------------------------------------
 
 pub fn each_compressed_encoding_keeps_one_stream_test() {
