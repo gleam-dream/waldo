@@ -210,8 +210,13 @@ pub fn a_screenshot_after_the_desktop_grew_shows_all_of_it_test() {
         Await(scripted.incremental_request),
         Await(wire.set_desktop_size(8, 8, [wire.Screen(7, 0, 0, 8, 8, 9)])),
         Await(scripted.full_request),
-        Send(scripted.update([scripted.desktop_size(1, 0, 8, 8)])),
         // The area that was asked for, before the desktop grew.
+        Send(
+          scripted.update([
+            scripted.desktop_size(1, 0, 8, 8),
+            scripted.square(4, old),
+          ]),
+        ),
         Send(scripted.update([scripted.square(4, old)])),
         Await(whole),
         Send(scripted.update([scripted.square(8, old)])),
@@ -229,6 +234,7 @@ pub fn a_screenshot_after_the_desktop_grew_shows_all_of_it_test() {
 }
 
 pub fn a_late_answer_to_a_retry_never_answers_a_screenshot_test() {
+  let held = process.new_subject()
   let painted = process.new_subject()
   let config =
     scripted.config([
@@ -236,18 +242,22 @@ pub fn a_late_answer_to_a_retry_never_answers_a_screenshot_test() {
         Send(scripted.update([scripted.desktop_size(0, 0, 4, 4)])),
         // The retry, which the server holds: the pixels were on their way.
         Await(scripted.incremental_request),
+        Tell(held),
+        Await(wire.pointer_event(0, 1, 1)),
         Send(scripted.update([scripted.square(4, old)])),
         Send(<<2>>),
-        Await(wire.pointer_event(0, 1, 1)),
+        Await(wire.pointer_event(0, 2, 2)),
         Await(scripted.full_request),
         Send(scripted.update([scripted.square(1, old)])),
         Send(scripted.update([scripted.square(4, new)])),
       ]),
     ])
   let assert Ok(desktop) = waldo.connect(config)
+  let assert Ok(Nil) = process.receive(held, 5000)
   let assert Ok(Nil) = waldo.subscribe(desktop, painted)
-  assert process.receive(painted, 5000) == Ok(event.Bell)
   let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(painted, 5000) == Ok(event.Bell)
+  let assert Ok(Nil) = waldo.move(desktop, 2, 2)
   assert screen_colour(desktop) == <<0, 255, 0>>
   waldo.close(desktop)
 }
