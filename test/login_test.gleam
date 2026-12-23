@@ -3,7 +3,8 @@
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/list
-import scripted.{type Step, Check, Receive, Send, StartTls, Tell}
+import gleam/string
+import scripted.{type Step, Check, Outlive, Receive, Send, StartTls, Tell}
 import waldo
 import waldo/config.{
   type Config, Account, Config, NoCredentials, Password, Required,
@@ -233,4 +234,35 @@ pub fn a_declined_tls_subtype_test() {
     ])
   assert waldo.connect(config)
     == Error(error.AuthenticationFailed("server declined the TLS subtype"))
+}
+
+// --- Servers that stop reading during the login -----------------------------
+
+/// The limit holds although the password is more than the network takes.
+fn times_out_with_a_password_nobody_reads(then: List(Step)) -> Nil {
+  let gate = process.spawn_unlinked(fn() { process.sleep(8000) })
+  let config =
+    scripted.config([
+      list.flatten([
+        scripted.version("008"),
+        scripted.vencrypt(256),
+        then,
+        [Outlive(gate)],
+      ]),
+    ])
+  let credentials = Account("ann", string.repeat("x", 12_000_000))
+  let answer =
+    scripted.in_background(fn() {
+      handshake.run(Config(..config, connect_timeout: 1000, credentials:))
+    })
+  assert process.receive(answer, 2000) == Ok(Error(error.Timeout))
+}
+
+pub fn a_server_that_stops_reading_during_the_login_test() {
+  times_out_with_a_password_nobody_reads([])
+}
+
+/// The client's next message waits behind the password.
+pub fn a_server_that_lets_in_without_reading_test() {
+  times_out_with_a_password_nobody_reads([Send(accepted)])
 }

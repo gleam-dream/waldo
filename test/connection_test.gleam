@@ -545,6 +545,8 @@ fn logging_in_again(
   let supervised = supervise_process(scripted.config([first, second, ..then]))
   let assert Ok(Nil) = waldo.move(supervised.0, 1, 1)
   let assert Ok(Nil) = process.receive(trying, 5000)
+  // Any answer shows that the connection has the login process on record.
+  let assert Ok(_) = waldo.clipboard(supervised.0)
   supervised
 }
 
