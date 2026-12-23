@@ -320,13 +320,17 @@ pub fn a_bad_message_after_a_screenshot_answers_it_once_test() {
     scripted.config([
       list.append(first_screen(), [Await(scripted.full_request), Send(answer)]),
     ])
-  let assert Ok(desktop) = waldo.connect(config)
-  let assert Ok(_) = waldo.screenshot(desktop)
+  // In a process of its own: the tests share one mailbox, where events of
+  // other tests may still arrive.
   let leftover =
-    process.new_selector()
-    |> process.select_other(fn(message) { message })
-    |> process.selector_receive(500)
-  assert leftover == Error(Nil)
+    scripted.in_background(fn() {
+      let assert Ok(desktop) = waldo.connect(config)
+      let assert Ok(_) = waldo.screenshot(desktop)
+      process.new_selector()
+      |> process.select_other(fn(message) { message })
+      |> process.selector_receive(500)
+    })
+  assert process.receive(leftover, 5000) == Ok(Error(Nil))
 }
 
 // --- Input -----------------------------------------------------------------
