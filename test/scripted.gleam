@@ -18,6 +18,8 @@ pub type Step {
   Tell(Subject(Nil))
   /// Reads nothing for this many milliseconds.
   Sleep(Int)
+  /// The client's next bytes are exactly these, read at 4 MB a second.
+  ReceiveSlowly(BitArray)
   Drop
 }
 

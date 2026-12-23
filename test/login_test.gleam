@@ -4,15 +4,19 @@ import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/string
-import scripted.{type Step, Check, Receive, Send, Sleep, StartTls, Tell}
+import scripted.{
+  type Step, Check, Receive, ReceiveSlowly, Send, Sleep, StartTls, Tell,
+}
 import waldo
 import waldo/config.{
   type Config, Account, Config, NoCredentials, Password, Required,
   SystemCertificates, Unverified,
 }
 import waldo/error
+import waldo/event
 import waldo/internal/handshake
 import waldo/internal/native
+import waldo/internal/protocol/wire
 
 const accepted = <<0:32>>
 
@@ -245,42 +249,76 @@ pub fn a_declined_tls_subtype_test() {
     == Error(error.AuthenticationFailed("server declined the TLS subtype"))
 }
 
-// --- A server that stops reading --------------------------------------------
+// --- Servers that read slowly or not at all ---------------------------------
 
-/// Logs in with `steps`, then writes more than the network buffers hold to a
-/// server that reads nothing more until the test is over.
-fn writes_to_a_deaf_server(steps: List(Step), encryption) -> Nil {
+const second = 1000
+
+/// Connects with a limit of one second to a server that lets the client in,
+/// over TLS or not, and then plays `steps`.
+fn connect_with_a_short_limit(tls: Bool, steps: List(Step)) -> waldo.Desktop {
+  let #(login, encryption) = case tls {
+    False -> #(
+      [Send(<<1, 1>>), Receive(<<1>>), Send(accepted)],
+      config.new("").encryption,
+    )
+    True -> #(
+      list.append(vencrypt(260), [Send(<<1>>), StartTls(True), Send(accepted)]),
+      Required(Unverified),
+    )
+  }
   let config =
     scripted.config([
-      list.flatten([scripted.version("008"), steps, [Sleep(12_000)]]),
+      list.flatten([scripted.version("008"), login, scripted.enter(), steps]),
     ])
   let assert Ok(desktop) =
-    waldo.connect(Config(..config, connect_timeout: 1000, encryption:))
-  let desktop = waldo.with_timeout(desktop, 5000)
-  let text = string.repeat("x", 12_000_000)
+    waldo.connect(Config(..config, connect_timeout: second, encryption:))
+  waldo.with_timeout(desktop, 9 * second)
+}
+
+fn a_server_that_stops_reading(tls: Bool) -> Nil {
+  let desktop = connect_with_a_short_limit(tls, [Sleep(15 * second)])
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
   // The first write fills the buffers, and the next one waits for them.
-  let _ = waldo.set_clipboard(desktop, text)
-  let assert Error(error.Disconnected(_)) = waldo.set_clipboard(desktop, text)
+  let assert Ok(Nil) =
+    waldo.set_clipboard(desktop, string.repeat("x", 12_000_000))
+  let assert Error(error.Disconnected(_)) = waldo.move(desktop, 1, 1)
+  // Closing does not wait for the server either.
+  let assert Ok(event.Disconnected(_)) = process.receive(events, second)
   Nil
 }
 
 pub fn a_server_that_stops_reading_is_disconnected_test() {
-  writes_to_a_deaf_server(
-    list.append(
-      [Send(<<1, 1>>), Receive(<<1>>), Send(accepted)],
-      scripted.enter(),
-    ),
-    config.new("").encryption,
-  )
+  a_server_that_stops_reading(False)
 }
 
 pub fn a_tls_server_that_stops_reading_is_disconnected_test() {
-  writes_to_a_deaf_server(
-    list.flatten([
-      vencrypt(260),
-      [Send(<<1>>), StartTls(True), Send(accepted)],
-      scripted.enter(),
-    ]),
-    Required(Unverified),
-  )
+  a_server_that_stops_reading(True)
+}
+
+/// The server takes three seconds for the clipboard, longer than the limit,
+/// but never stops. The next message waits behind it and arrives whole.
+fn a_server_that_reads_slowly(tls: Bool) -> Nil {
+  let read = process.new_subject()
+  let text = string.repeat("x", 12_000_000)
+  let desktop =
+    connect_with_a_short_limit(tls, [
+      ReceiveSlowly(bit_array.append(
+        wire.client_cut_text(text),
+        wire.pointer_event(0, 1, 1),
+      )),
+      Tell(read),
+    ])
+  assert waldo.set_clipboard(desktop, text) == Ok(Nil)
+  assert waldo.move(desktop, 1, 1) == Ok(Nil)
+  assert process.receive(read, 5 * second) == Ok(Nil)
+  waldo.close(desktop)
+}
+
+pub fn a_server_that_reads_slowly_stays_connected_test() {
+  a_server_that_reads_slowly(False)
+}
+
+pub fn a_tls_server_that_reads_slowly_stays_connected_test() {
+  a_server_that_reads_slowly(True)
 }
