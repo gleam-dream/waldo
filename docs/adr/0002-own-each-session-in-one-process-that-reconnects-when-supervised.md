@@ -2,6 +2,7 @@
 
 <a id="adr-0002"></a>
 
+- Superseded in part by [ADR 5](0005-log-in-again-from-a-process-of-its-own.md): a supervised connection no longer runs its later logins itself.
 - Decided 2026-12-19. Each VNC session is one actor that owns the socket, zlib streams, framebuffer, pointer state, clipboard text and subscribers. Callers hold a handle and talk to it by request and reply.
 - RFB is stateful in both directions. ZRLE's zlib stream spans the whole session, CopyRect reads earlier pixels, and a drag needs the button held across moves. One owner keeps that state consistent and serialises input with screenshot requests, so a screenshot sees the caller's earlier input.
 - `connect` starts an owned connection. It is linked only while starting, then follows its owner by a monitor, so a dropped session never kills the caller and an exited caller never leaks a session.
