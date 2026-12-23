@@ -8,6 +8,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
+import gleam/result
 import gleam/string
 import waldo/config.{type Config}
 import waldo/error.{type Error}
@@ -267,8 +268,8 @@ fn login(
           pending_resize: None,
         )
       let started =
-        native.send(state.socket, full_request(state.framebuffer))
-        |> result_then(fn(_) { native.activate(state.socket) })
+        native.send(state.socket, update_request(state, incremental: False))
+        |> result.try(fn(_) { native.activate(state.socket) })
       case started {
         Ok(Nil) -> Ok(state)
         Error(reason) -> {
@@ -305,18 +306,11 @@ fn wait(dormant: Dormant) -> Dormant {
   let delay =
     int.min(
       backoff_cap,
-      backoff_base * power_of_two(int.min(dormant.attempt, 10)),
+      int.bitwise_shift_left(backoff_base, int.min(dormant.attempt, 10)),
     )
   let jitter = int.random(delay / 4 + 1)
   process.send_after(dormant.self, delay + jitter, Reconnect)
   dormant
-}
-
-fn power_of_two(exponent: Int) -> Int {
-  case exponent <= 0 {
-    True -> 1
-    False -> 2 * power_of_two(exponent - 1)
-  }
 }
 
 fn waiting(dormant: Dormant, message: Message) -> actor.Next(Actor, Message) {
@@ -466,7 +460,9 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
       case state.in_flight {
         True -> keep(State(..state, queued: [reply, ..state.queued]))
         False ->
-          case native.send(state.socket, full_request(state.framebuffer)) {
+          case
+            native.send(state.socket, update_request(state, incremental: False))
+          {
             Ok(Nil) -> {
               // An update under way: being read, or its first bytes (message
               // type 0) buffered. A partial clipboard or bell message is not.
@@ -563,7 +559,7 @@ fn live(state: State, message: Message) -> actor.Next(Actor, Message) {
           // the desktop size again, while the screen it already marked as
           // changed arrives for an incremental one.
           case
-            native.send(state.socket, incremental_request(state.framebuffer))
+            native.send(state.socket, update_request(state, incremental: True))
           {
             Ok(Nil) -> keep(State(..state, retry_at_once: True))
             Error(reason) -> fail(state, error.Disconnected(reason))
@@ -618,9 +614,7 @@ fn encode_steps(state: State, steps: List(Step)) -> #(State, BitArray) {
           ])
         }
         ButtonUp(mask) -> {
-          let buttons =
-            int.bitwise_and(state.buttons, int.bitwise_not(mask))
-            |> int.bitwise_and(0xff)
+          let buttons = int.bitwise_and(state.buttons, int.bitwise_not(mask))
           #(State(..state, buttons:), [
             wire.pointer_event(buttons, state.x, state.y),
             ..chunks
@@ -633,23 +627,12 @@ fn encode_steps(state: State, steps: List(Step)) -> #(State, BitArray) {
   #(state, bit_array.concat(list.reverse(chunks)))
 }
 
-fn incremental_request(framebuffer: Framebuffer) -> BitArray {
+/// Asks for the whole screen, or for what changed in it.
+fn update_request(state: State, incremental incremental: Bool) -> BitArray {
   wire.framebuffer_update_request(
-    True,
-    0,
-    0,
-    framebuffer.width(framebuffer),
-    framebuffer.height(framebuffer),
-  )
-}
-
-fn full_request(framebuffer: Framebuffer) -> BitArray {
-  wire.framebuffer_update_request(
-    False,
-    0,
-    0,
-    framebuffer.width(framebuffer),
-    framebuffer.height(framebuffer),
+    incremental,
+    framebuffer.width(state.framebuffer),
+    framebuffer.height(state.framebuffer),
   )
 }
 
@@ -696,7 +679,8 @@ fn begin_resize(
       // for; a full one, since the whole screen changes.
       let bytes = case state.in_flight {
         True -> request
-        False -> bit_array.append(request, full_request(state.framebuffer))
+        False ->
+          bit_array.append(request, update_request(state, incremental: False))
       }
       case native.send(state.socket, bytes) {
         Ok(Nil) -> Ok(State(..state, resizing: Some(reply), in_flight: True))
@@ -834,10 +818,7 @@ fn rectangle(
     _ if encoding == wire.pseudo_last_rect -> Ok(Some(#(state, body, True)))
     _ if encoding == wire.pseudo_desktop_name ->
       parsed(wire.length_prefixed(body), fn(name, rest) {
-        let name = case bit_array.to_string(name) {
-          Ok(name) -> name
-          Error(Nil) -> native.latin1_to_string(name)
-        }
+        let name = wire.text(name)
         notify(state, event.Renamed(name))
         Ok(#(State(..state, name:), rest, False))
       })
@@ -941,7 +922,7 @@ fn finish_update(state: State) -> Result(State, Error) {
     True, False -> Ok(state)
     False, _ -> finish_pixel_less_update(state)
   }
-  result_then(finished, watch)
+  result.try(finished, watch)
 }
 
 /// Keeps one incremental request outstanding while anyone waits for a
@@ -950,7 +931,7 @@ fn watch(state: State) -> Result(State, Error) {
   case state.watchers, state.in_flight || state.watch_pending {
     [], _ | _, True -> Ok(state)
     _, False ->
-      case native.send(state.socket, incremental_request(state.framebuffer)) {
+      case native.send(state.socket, update_request(state, incremental: True)) {
         Ok(Nil) -> Ok(State(..state, watch_pending: True))
         Error(reason) -> Error(error.Disconnected(reason))
       }
@@ -1027,7 +1008,7 @@ fn finish_pixel_less_update(state: State) -> Result(State, Error) {
       case state.retry_at_once {
         True ->
           case
-            native.send(state.socket, incremental_request(state.framebuffer))
+            native.send(state.socket, update_request(state, incremental: True))
           {
             Ok(Nil) -> Ok(state)
             Error(reason) -> Error(error.Disconnected(reason))
@@ -1049,14 +1030,7 @@ fn finish_painted_update(state: State) -> Result(State, Error) {
     )
   list.each(state.current, fn(reply) { process.send(reply, Ok(capture)) })
   let state =
-    State(
-      ..state,
-      phase: Idle,
-      ready: True,
-      current: [],
-      in_flight: False,
-      strict: False,
-    )
+    State(..state, ready: True, current: [], in_flight: False, strict: False)
   let resumed = case state.pending_resize {
     Some(#(width, height, reply)) ->
       begin_resize(State(..state, pending_resize: None), width, height, reply)
@@ -1069,7 +1043,9 @@ fn finish_painted_update(state: State) -> Result(State, Error) {
         [], _ -> Ok(state)
         queued, True -> Ok(State(..state, current: queued, queued: []))
         queued, False ->
-          case native.send(state.socket, full_request(state.framebuffer)) {
+          case
+            native.send(state.socket, update_request(state, incremental: False))
+          {
             Ok(Nil) ->
               Ok(State(..state, current: queued, queued: [], in_flight: True))
             Error(reason) -> Error(error.Disconnected(reason))
@@ -1144,15 +1120,5 @@ pub fn describe_error(error: Error) -> String {
     error.NotSupported(feature) -> "not supported: " <> feature
     error.ResizeRefused(reason) -> "resize refused: " <> reason
     error.InvalidChord(reason) -> "invalid key chord: " <> reason
-  }
-}
-
-fn result_then(
-  result: Result(a, e),
-  next: fn(a) -> Result(b, e),
-) -> Result(b, e) {
-  case result {
-    Ok(value) -> next(value)
-    Error(error) -> Error(error)
   }
 }

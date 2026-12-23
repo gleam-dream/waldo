@@ -78,10 +78,10 @@ pub fn character_keysym(text: String) -> Int {
   case string.to_utf_codepoints(text) {
     [codepoint, ..] ->
       case string.utf_codepoint_to_int(codepoint) {
-        0x0a | 0x0d -> 0xff0d
-        0x09 -> 0xff09
-        0x08 -> 0xff08
-        0x1b -> 0xff1b
+        0x0a | 0x0d -> keysym(Enter)
+        0x09 -> keysym(Tab)
+        0x08 -> keysym(Backspace)
+        0x1b -> keysym(Escape)
         value if value >= 0x20 && value <= 0x7e -> value
         value if value >= 0xa0 && value <= 0xff -> value
         value -> 0x01000000 + value

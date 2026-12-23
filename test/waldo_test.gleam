@@ -186,6 +186,13 @@ pub fn framebuffer_put_clips_to_the_screen_test() {
     == bit_array.concat([<<0:32>>, <<0:32>>, <<0:32>>, red])
 }
 
+pub fn framebuffer_put_below_the_screen_changes_nothing_test() {
+  let fb = framebuffer.filled(1, 2, green)
+  assert framebuffer.put(fb, 0, 2, 1, 1, red) == fb
+  assert framebuffer.put(fb, 0, 9, 1, 3, bit_array.concat([red, red, red]))
+    == fb
+}
+
 pub fn framebuffer_copy_test() {
   let fb =
     framebuffer.new(3, 1)

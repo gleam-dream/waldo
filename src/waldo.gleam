@@ -29,6 +29,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/otp/supervision.{type ChildSpecification}
+import gleam/result
 import waldo/config.{type Config}
 import waldo/error.{type Error}
 import waldo/event.{type Event}
@@ -114,7 +115,7 @@ pub fn supervised(
 ) -> ChildSpecification(Desktop) {
   supervision.worker(fn() {
     session.start(config, Supervised, Some(name), None)
-    |> result_map(fn(started) {
+    |> result.map(fn(started) {
       actor.Started(..started, data: Desktop(started.data, config.timeout))
     })
   })
@@ -144,14 +145,14 @@ pub fn close(desktop: Desktop) -> Nil {
 /// The desktop's size and name.
 pub fn info(desktop: Desktop) -> Result(Info, Error) {
   call(desktop, session.Describe)
-  |> result_map(fn(info) { Info(info.width, info.height, info.name) })
+  |> result.map(fn(info) { Info(info.width, info.height, info.name) })
 }
 
 /// A full picture of the screen as it is after every input sent before this
 /// call. Each screenshot asks the server for the whole screen.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
   call(desktop, session.TakeCapture)
-  |> result_map(fn(capture) {
+  |> result.map(fn(capture) {
     Image(capture.width, capture.height, native.rgbx_to_rgba(capture.pixels))
   })
 }
@@ -182,7 +183,7 @@ pub fn wait_until_still(
     Desktop(..desktop, timeout: desktop.timeout + int.max(within, 0)),
     fn(reply) { session.AwaitStill(quiet:, within:, reply:) },
   )
-  |> result_map(fn(still) {
+  |> result.map(fn(still) {
     case still {
       True -> Still
       False -> KeptChanging
@@ -218,10 +219,7 @@ pub fn click_with(
   button: Button,
   count: Int,
 ) -> Result(Nil, Error) {
-  let mask = button_mask(button)
-  let clicks =
-    list.repeat([ButtonDown(mask), ButtonUp(mask)], int.max(count, 1))
-    |> list.flatten
+  let clicks = presses(button_mask(button), int.max(count, 1))
   perform(desktop, [MoveTo(x, y), ..clicks])
 }
 
@@ -280,10 +278,11 @@ pub fn scroll(
     ScrollLeft -> 32
     ScrollRight -> 64
   }
-  let notches =
-    list.repeat([ButtonDown(mask), ButtonUp(mask)], int.max(steps, 0))
-    |> list.flatten
-  perform(desktop, [MoveTo(x, y), ..notches])
+  perform(desktop, [MoveTo(x, y), ..presses(mask, steps)])
+}
+
+fn presses(mask: Int, count: Int) -> List(session.Step) {
+  list.repeat([ButtonDown(mask), ButtonUp(mask)], count) |> list.flatten
 }
 
 fn button_mask(button: Button) -> Int {
@@ -416,12 +415,5 @@ fn call(
       process.demonitor_process(monitor)
       result
     }
-  }
-}
-
-fn result_map(result: Result(a, e), with: fn(a) -> b) -> Result(b, e) {
-  case result {
-    Ok(value) -> Ok(with(value))
-    Error(error) -> Error(error)
   }
 }

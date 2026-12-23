@@ -1,9 +1,9 @@
 //// Screenshots: RGBA pixels, PNG encoding and cropping.
 
 import gleam/bit_array
+import gleam/int
 import gleam/list
 import waldo/internal/native
-import waldo/internal/protocol/range
 
 /// `pixels` holds `width * height` pixels, row-major with no padding, four
 /// bytes each: red, green, blue and alpha (always 255). That is the plain
@@ -22,7 +22,7 @@ pub type Image {
 pub fn to_png(image: Image) -> BitArray {
   let stride = image.width * 4
   let scanlines =
-    range.fold(0, image.height, [], fn(acc, row) {
+    int.range(0, int.max(image.height, 0), [], fn(acc, row) {
       case bit_array.slice(image.pixels, row * stride, stride) {
         Ok(line) -> [line, <<0>>, ..acc]
         Error(Nil) -> acc
@@ -68,7 +68,7 @@ pub fn crop(
     False -> {
       let stride = image.width * 4
       let pixels =
-        range.fold(y, y + h, [], fn(acc, row) {
+        int.range(y, y + h, [], fn(acc, row) {
           case bit_array.slice(image.pixels, row * stride + x * 4, w * 4) {
             Ok(segment) -> [segment, ..acc]
             Error(Nil) -> acc

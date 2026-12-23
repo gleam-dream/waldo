@@ -9,6 +9,7 @@ import gleam/bit_array
 import gleam/int
 import gleam/list
 import gleam/string
+import waldo/internal/native
 
 pub type Parse(a) {
   Parsed(value: a, rest: BitArray)
@@ -16,8 +17,7 @@ pub type Parse(a) {
   Invalid(reason: String)
 }
 
-// Encodings, in the order a client lists them: the server picks the first
-// it supports. Pseudo-encodings announce capabilities.
+// Encodings. Pseudo-encodings announce capabilities.
 
 pub const encoding_raw = 0
 
@@ -77,18 +77,13 @@ pub fn set_encodings(encodings: List(Int)) -> BitArray {
   <<2, 0, list.length(encodings):16, body:bits>>
 }
 
+/// Asks for the whole `w` by `h` screen.
 pub fn framebuffer_update_request(
   incremental: Bool,
-  x: Int,
-  y: Int,
   w: Int,
   h: Int,
 ) -> BitArray {
-  let flag = case incremental {
-    True -> 1
-    False -> 0
-  }
-  <<3, flag, x:16, y:16, w:16, h:16>>
+  <<3, flag(incremental), 0:16, 0:16, w:16, h:16>>
 }
 
 pub fn key_event(down: Bool, keysym: Int) -> BitArray {
@@ -119,7 +114,7 @@ pub fn set_desktop_size(w: Int, h: Int, screens: List(Screen)) -> BitArray {
   <<251, 0, w:16, h:16, list.length(screens), 0, body:bits>>
 }
 
-fn flag(value: Bool) -> Int {
+pub fn flag(value: Bool) -> Int {
   case value {
     True -> 1
     False -> 0
@@ -162,8 +157,8 @@ pub fn server_message(data: BitArray) -> Parse(ServerMessage) {
     <<2, rest:bits>> -> Parsed(Bell, rest)
     <<3, _, _, _, length:32, rest:bits>> ->
       case rest {
-        <<text:bytes-size(length), rest:bits>> ->
-          Parsed(CutText(cut_text(text)), rest)
+        <<bytes:bytes-size(length), rest:bits>> ->
+          Parsed(CutText(text(bytes)), rest)
         _ -> NeedMore
       }
     <<3, _:bits>> -> NeedMore
@@ -174,16 +169,14 @@ pub fn server_message(data: BitArray) -> Parse(ServerMessage) {
   }
 }
 
-fn cut_text(bytes: BitArray) -> String {
-  // RFB says Latin-1, but many servers send UTF-8; accept either.
+/// Text from the server. RFB says Latin-1, but many servers send UTF-8;
+/// either is accepted.
+pub fn text(bytes: BitArray) -> String {
   case bit_array.to_string(bytes) {
     Ok(text) -> text
-    Error(Nil) -> latin1_to_string(bytes)
+    Error(Nil) -> native.latin1_to_string(bytes)
   }
 }
-
-@external(erlang, "waldo_ffi", "latin1_to_string")
-fn latin1_to_string(bytes: BitArray) -> String
 
 fn skip(data: BitArray, length: Int, value: a) -> Parse(a) {
   case data {
