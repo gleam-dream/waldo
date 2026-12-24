@@ -656,6 +656,7 @@ pub fn a_screen_with_something_to_come_is_not_still_test() {
     let desktop = resizable(list.append(steps, [Closed]))
     before(desktop)
     assert waldo.wait_until_still(desktop, 200, 600) == Ok(waldo.KeptChanging)
+    assert waldo.wait_until_still(desktop, 0, 100) == Ok(waldo.KeptChanging)
     waldo.close(desktop)
   }
   let begun = fn(bytes) {

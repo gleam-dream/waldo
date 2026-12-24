@@ -792,8 +792,10 @@ fn look_again(state: State, now: Int) -> State {
   option.map(state.timer, process.cancel_timer)
   let timer =
     list.map(state.watchers, fn(watcher) {
-      let since = still_since(state, watcher, now)
-      int.min(since + watcher.quiet, watcher.deadline)
+      case still_since(state, watcher) {
+        Some(since) -> int.min(since + watcher.quiet, watcher.deadline)
+        None -> watcher.deadline
+      }
     })
     |> list.append(case state.request {
       Some(request) -> [request.guess_at]
@@ -814,7 +816,7 @@ fn look_again(state: State, now: Int) -> State {
 fn answer_watchers(state: State, now: Int) -> State {
   let watchers =
     list.filter(state.watchers, fn(watcher) {
-      let since = still_since(state, watcher, now)
+      let since = still_since(state, watcher)
       case still_verdict(since, watcher.quiet, watcher.deadline, now) {
         Some(still) -> {
           process.send(watcher.reply, Ok(still))
@@ -826,12 +828,12 @@ fn answer_watchers(state: State, now: Int) -> State {
   State(..state, watchers:)
 }
 
-/// Since when the screen has been still. It is not while anything is still to
+/// Since when the screen has been still, or `None` while something is still to
 /// come: the rest of what has begun to arrive, or the answer to a full request.
-fn still_since(state: State, watcher: Watcher, now: Int) -> Int {
+fn still_since(state: State, watcher: Watcher) -> Option(Int) {
   case state.phase, state.buffer, state.request {
-    Idle, <<>>, None -> int.max(watcher.started, state.last_paint)
-    _, _, _ -> now
+    Idle, <<>>, None -> Some(int.max(watcher.started, state.last_paint))
+    _, _, _ -> None
   }
 }
 
@@ -1066,18 +1068,22 @@ fn finish_update(state: State) -> State {
 }
 
 /// Whether a wait is over at `now`: `Some(True)` when the screen has been
-/// still for `quiet` ms since `since` and that happened by the deadline,
+/// still for `quiet` ms since `since`, if it is, and that happened by the
+/// deadline,
 /// `Some(False)` once the deadline passed first, `None` while neither.
 /// Comparing the two due times, not only each with `now`, keeps a late
 /// check from turning an expired wait into a still one.
 pub fn still_verdict(
-  since: Int,
+  since: Option(Int),
   quiet: Int,
   deadline: Int,
   now: Int,
 ) -> Option(Bool) {
-  let still_at = since + quiet
-  case still_at <= deadline && now >= still_at, now >= deadline {
+  let still = case since {
+    Some(since) -> since + quiet <= int.min(deadline, now)
+    None -> False
+  }
+  case still, now >= deadline {
     True, _ -> Some(True)
     False, True -> Some(False)
     False, False -> None

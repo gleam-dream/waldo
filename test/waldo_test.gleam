@@ -533,15 +533,18 @@ pub fn crop_and_pixel_test() {
 pub fn still_verdict_test() {
   // Still once the quiet period passed before the deadline, even when the
   // check runs late.
-  assert session.still_verdict(0, 300, 5000, 300) == Some(True)
-  assert session.still_verdict(0, 300, 5000, 9000) == Some(True)
+  assert session.still_verdict(Some(0), 300, 5000, 300) == Some(True)
+  assert session.still_verdict(Some(0), 300, 5000, 9000) == Some(True)
   // Waiting while neither is due.
-  assert session.still_verdict(0, 300, 5000, 299) == None
+  assert session.still_verdict(Some(0), 300, 5000, 299) == None
   // The deadline comes first: kept changing, however late the check.
-  assert session.still_verdict(0, 301, 300, 300) == Some(False)
-  assert session.still_verdict(0, 301, 300, 302) == Some(False)
+  assert session.still_verdict(Some(0), 301, 300, 300) == Some(False)
+  assert session.still_verdict(Some(0), 301, 300, 302) == Some(False)
   // A recent change moves the quiet period past the deadline.
-  assert session.still_verdict(4900, 300, 5000, 5000) == Some(False)
+  assert session.still_verdict(Some(4900), 300, 5000, 5000) == Some(False)
+  // Never still while something is to come, not even for no time at all.
+  assert session.still_verdict(None, 0, 5000, 300) == None
+  assert session.still_verdict(None, 0, 5000, 5000) == Some(False)
 }
 
 @external(erlang, "scripted_server_ffi", "split_update")
