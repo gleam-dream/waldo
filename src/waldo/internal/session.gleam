@@ -294,6 +294,10 @@ fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
 }
 
 fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
+  let actor = case actor {
+    Live(state) -> Live(drop_expired(state, native.monotonic_ms()))
+    Waiting(..) -> actor
+  }
   let shared = shared(actor)
   case message, actor {
     // The same whether or not the connection is logged in.
@@ -653,8 +657,7 @@ fn update_request(state: State, incremental incremental: Bool) -> BitArray {
 /// the rest of an update that has begun is older.
 fn look(state: State) -> Progress {
   let now = native.monotonic_ms()
-  let state =
-    state |> drop_expired(now) |> answer_captures(now) |> answer_watchers(now)
+  let state = state |> answer_captures(now) |> answer_watchers(now)
   case state.phase, state.buffer {
     // The first bytes of an update (message type 0) may be all there is of it.
     InUpdate(_), _ | Idle, <<0, _:bits>> -> Ok(state)
@@ -683,7 +686,9 @@ fn time_guess(state: State, now: Int) -> State {
   }
 }
 
-/// Forgets the callers that have gone. A resize already sent stays, because its
+/// Forgets the callers that have gone: when a message is taken up, since the
+/// timer's `Look` may still be behind it, and before captures are answered,
+/// since reading an update takes time. A resize already sent stays, because its
 /// answer is still to come.
 fn drop_expired(state: State, now: Int) -> State {
   let in_time = list.filter(_, fn(one: Capturing) { one.deadline > now })
@@ -703,6 +708,7 @@ fn drop_expired(state: State, now: Int) -> State {
 /// stays, or its marker would pass for the next one's, unless the marker does
 /// not come although the whole screen did: then this server sends none.
 fn answer_captures(state: State, now: Int) -> State {
+  let state = drop_expired(state, now)
   case state.phase, state.request {
     InUpdate(_), _ | Idle, None -> state
     Idle, Some(Request(captures:, guess_at:, stage:)) -> {
@@ -1072,7 +1078,6 @@ fn finish_update(state: State) -> State {
     }
     _ -> state
   }
-  |> drop_expired(now)
   |> answer_captures(now)
 }
 

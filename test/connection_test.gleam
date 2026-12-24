@@ -844,6 +844,69 @@ pub fn a_resize_that_was_not_sent_refuses_no_other_test() {
   waldo.close(desktop)
 }
 
+/// The connection is busy when the first caller's time runs out, and reads the
+/// next call before it looks at the time.
+pub fn a_busy_connection_forgets_a_resize_that_was_not_sent_test() {
+  let asked = process.new_subject()
+  let #(desktop, connection) =
+    supervise_process(
+      scripted.config([
+        list.append(scripted.log_in(), [
+          Send(resizable_screen()),
+          Await(scripted.full_request),
+          Tell(asked),
+          Await(wire.pointer_event(0, 1, 1)),
+          marker(),
+          paint(scripted.square(4, new)),
+          Await(resize_request(8, 3)),
+          Send(scripted.update([scripted.desktop_size(1, 0, 8, 3)])),
+        ]),
+      ]),
+    )
+  let _ = scripted.in_background(fn() { waldo.screenshot(desktop) })
+  let assert Ok(Nil) = process.receive(asked, 5000)
+  let hasty = waldo.with_timeout(desktop, 300)
+  let first = scripted.in_background(fn() { waldo.resize(hasty, 8, 2) })
+  process.sleep(50)
+  suspend(connection)
+  let second = scripted.in_background(fn() { waldo.resize(desktop, 8, 3) })
+  assert process.receive(first, 5000) == Ok(Error(error.Timeout))
+  process.sleep(50)
+  resume(connection)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(second, 5000) == Ok(Ok(Nil))
+  waldo.close(desktop)
+}
+
+pub fn a_busy_connection_that_closes_answers_no_caller_that_gave_up_test() {
+  let asked = process.new_subject()
+  let #(desktop, connection) =
+    supervise_process(
+      scripted.config([
+        list.append(first_screen(), [
+          Await(scripted.full_request),
+          Tell(asked),
+          Closed,
+        ]),
+      ]),
+    )
+  let leftover =
+    scripted.in_background(fn() {
+      assert waldo.screenshot(waldo.with_timeout(desktop, 300))
+        == Error(error.Timeout)
+      process.new_selector()
+      |> process.select_other(fn(message) { message })
+      |> process.selector_receive(500)
+    })
+  let assert Ok(Nil) = process.receive(asked, 5000)
+  suspend(connection)
+  let closing = scripted.in_background(fn() { waldo.close(desktop) })
+  process.sleep(400)
+  resume(connection)
+  let assert Ok(Nil) = process.receive(closing, 5000)
+  assert process.receive(leftover, 5000) == Ok(Error(Nil))
+}
+
 /// The server answers the resize, repaints for it and only then reads what
 /// the client did next.
 pub fn a_screenshot_after_a_resize_shows_later_input_test() {
