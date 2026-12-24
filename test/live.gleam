@@ -27,9 +27,9 @@ fn write_file(path: String, data: BitArray) -> Nil
 
 /// A port that leads to `port` with `delay` ms each way. Once, right after
 /// the third update that holds only the desktop size, it holds back what
-/// follows for `stall` ms, as a lost packet does.
+/// follows for `stall` ms, as a lost packet does, and then calls `stalled`.
 @external(erlang, "live_ffi", "slow_network")
-fn slow_network(port: Int, delay: Int, stall: Int) -> Int
+fn slow_network(port: Int, delay: Int, stall: Int, stalled: fn() -> Nil) -> Int
 
 fn server(port: Int) -> Config {
   Config(..config.new("127.0.0.1"), port:)
@@ -369,7 +369,9 @@ fn late_pixels() -> Nil {
       container,
       "timeout 30 xterm -geometry 40x4+0+0 -e sh -c \"while sleep 0.1; do date +%N; done\" >/dev/null 2>&1 &",
     )
-  let assert Ok(desktop) = waldo.connect(server(slow_network(port, 60, 150)))
+  let stalled = process.new_subject()
+  let slow = slow_network(port, 60, 150, fn() { process.send(stalled, Nil) })
+  let assert Ok(desktop) = waldo.connect(server(slow))
   list.repeat(Nil, 30)
   |> list.index_map(fn(_, i) {
     let x = 520 + i * 37 % 250
@@ -382,6 +384,8 @@ fn late_pixels() -> Nil {
     assert around.pixels
       != bit_array.concat(list.repeat(<<0, 0, 0, 255>>, 11 * 11))
   })
+  // Without the pause the check would show nothing.
+  assert process.receive(stalled, 0) == Ok(Nil)
   waldo.close(desktop)
 }
 
