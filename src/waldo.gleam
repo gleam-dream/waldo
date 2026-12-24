@@ -375,6 +375,9 @@ pub fn clipboard(desktop: Desktop) -> Result(Option(String), Error) {
 /// Asks the server to change the desktop size. Servers without the
 /// ExtendedDesktopSize extension answer `NotSupported`. A resize called while a
 /// screenshot is being taken is sent after it, unless the timeout has passed.
+/// After a resize that the server never answers, later ones give
+/// `ResizeRefused` until the connection drops, because an answer does not say
+/// which request it belongs to.
 pub fn resize(desktop: Desktop, width: Int, height: Int) -> Result(Nil, Error) {
   call(desktop, session.Resize(width, height, deadline(desktop.timeout), _))
 }
