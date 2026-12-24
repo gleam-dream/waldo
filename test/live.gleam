@@ -1,6 +1,7 @@
 //// Behaviour against real VNC servers in Docker, started by `dev/live`.
 //// Run with `sh dev/live`; each check crashes the run when it fails.
 
+import gleam/bit_array
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -23,6 +24,12 @@ fn sh(command: String) -> String
 
 @external(erlang, "live_ffi", "write_file")
 fn write_file(path: String, data: BitArray) -> Nil
+
+/// A port that leads to `port` with `delay` ms each way. Once, right after
+/// the third update that holds only the desktop size, it holds back what
+/// follows for `stall` ms, as a lost packet does, and then calls `stalled`.
+@external(erlang, "live_ffi", "slow_network")
+fn slow_network(port: Int, delay: Int, stall: Int, stalled: fn() -> Nil) -> Int
 
 fn server(port: Int) -> Config {
   Config(..config.new("127.0.0.1"), port:)
@@ -88,6 +95,7 @@ pub fn main() -> Nil {
   pointer()
   clipboard()
   resizing()
+  late_pixels()
   events_and_drops()
   owner_exit()
   supervised_reconnect()
@@ -342,6 +350,43 @@ fn resizing() -> Nil {
   let assert Ok(Nil) = waldo.resize(desktop, 800, 600)
   let assert Ok(info) = waldo.info(desktop)
   assert info.width == 800
+  waldo.close(desktop)
+}
+
+/// x11vnc is the server that shows the defect: it answers a leftover request
+/// just before it reads the next one. TigerVNC passes without the rule too.
+fn late_pixels() -> Nil {
+  use #(container, port) <- list.each([
+    #("waldo-none", 15_900),
+    #("waldo-x11vnc", 15_904),
+  ])
+  step(
+    "every screenshot over a slow network shows the last move: " <> container,
+  )
+  // The server always has a change to send for a request it still holds.
+  let _ =
+    exec(
+      container,
+      "timeout 30 xterm -geometry 40x4+0+0 -e sh -c \"while sleep 0.1; do date +%N; done\" >/dev/null 2>&1 &",
+    )
+  let stalled = process.new_subject()
+  let slow = slow_network(port, 60, 150, fn() { process.send(stalled, Nil) })
+  let assert Ok(desktop) = waldo.connect(server(slow))
+  list.repeat(Nil, 30)
+  |> list.index_map(fn(_, i) {
+    let x = 520 + i * 37 % 250
+    let y = 330 + i * 53 % 240
+    let assert Ok(_) = waldo.screenshot(desktop)
+    let assert Ok(Nil) = waldo.move(desktop, x, y)
+    let assert Ok(shot) = waldo.screenshot(desktop)
+    // The server draws the pointer on the black desktop.
+    let assert Ok(around) = image.crop(shot, x - 5, y - 5, 11, 11)
+    assert around.pixels
+      != bit_array.concat(list.repeat(<<0, 0, 0, 255>>, 11 * 11))
+  })
+  // Without the pause the check would show nothing.
+  assert process.receive(stalled, 0) == Ok(Nil)
+    as "the network never stalled: fewer than three size announcements arrived alone and in one piece"
   waldo.close(desktop)
 }
 

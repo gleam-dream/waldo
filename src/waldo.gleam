@@ -42,7 +42,8 @@ import waldo/key.{type Key}
 
 /// A connection to one remote desktop. Every operation on it waits at most
 /// 10 seconds, or the timeout set by `with_timeout`; `wait_until_still` waits
-/// at most its own limit plus that.
+/// at most its own limit plus that. Use it on the Erlang node where the
+/// connection runs: the two compare times.
 pub opaque type Desktop {
   Desktop(subject: Subject(session.Message), timeout: Int)
 }
@@ -63,7 +64,9 @@ pub type Stillness {
   /// No update with pixels arrived for the quiet period.
   Still
   /// The screen was still changing when the limit passed, as a clock with
-  /// seconds or a video keeps it; take the screenshot anyway.
+  /// seconds or a video keeps it; take the screenshot anyway. Also when the
+  /// server had not finished an update or the answer to a screenshot, or when
+  /// the connection was too busy to see a whole quiet period.
   KeptChanging
 }
 
@@ -153,16 +156,28 @@ pub fn info(desktop: Desktop) -> Result(Info, Error) {
 
 /// A full picture of the screen as it is after every input sent before this
 /// call. Each screenshot asks the server for the whole screen.
+///
+/// The server shows with its desktop size which pixels answer that. Without the
+/// ExtendedDesktopSize extension it does not, and a screenshot can then miss the
+/// latest input. The same holds for UltraVNC, which sends the size only once per
+/// connection: the first screenshot there takes half of the timeout, and the
+/// later ones are quick.
+///
+/// With any server, a size that takes longer than half of the timeout to arrive
+/// can cause an old picture, and once more on the next screenshot. A longer
+/// timeout makes this less likely. A screen whose width or height is
+/// 0 gives an empty image.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
-  call(desktop, session.TakeCapture)
+  call(desktop, session.TakeCapture(deadline(desktop.timeout), _))
   |> result.map(fn(capture) {
     Image(capture.width, capture.height, native.rgbx_to_rgba(capture.pixels))
   })
 }
 
-/// Waits until the screen has been still for `quiet` milliseconds, counted
-/// from the later of this call and the last change, for at most `within`
-/// milliseconds. `Still` means only that nothing was drawn for the quiet
+/// Waits until the screen has been still for `quiet` milliseconds, for at most
+/// `within` milliseconds. The quiet period counts from the last change, and not
+/// before the connection has read this call: only from then on does it ask the
+/// server for changes. `Still` means only that nothing was drawn for the quiet
 /// period: an action that pauses longer than that and draws again is not
 /// covered, so choose `quiet` longer than the pauses you expect. Call it
 /// after an action and before a screenshot, so the screenshot is less
@@ -184,7 +199,7 @@ pub fn wait_until_still(
 ) -> Result(Stillness, Error) {
   call(
     Desktop(..desktop, timeout: desktop.timeout + int.max(within, 0)),
-    fn(reply) { session.AwaitStill(quiet:, within:, reply:) },
+    session.AwaitStill(quiet, deadline(int.max(within, 0)), _),
   )
   |> result.map(fn(still) {
     case still {
@@ -361,9 +376,13 @@ pub fn clipboard(desktop: Desktop) -> Result(Option(String), Error) {
 // --- Desktop size ----------------------------------------------------------
 
 /// Asks the server to change the desktop size. Servers without the
-/// ExtendedDesktopSize extension answer `NotSupported`.
+/// ExtendedDesktopSize extension answer `NotSupported`. A resize called while a
+/// screenshot is being taken is sent after it, unless the timeout has passed.
+/// After a resize that the server never answers, later ones give
+/// `ResizeRefused` until the connection drops, because an answer does not say
+/// which request it belongs to.
 pub fn resize(desktop: Desktop, width: Int, height: Int) -> Result(Nil, Error) {
-  call(desktop, session.Resize(width, height, _))
+  call(desktop, session.Resize(width, height, deadline(desktop.timeout), _))
 }
 
 // --- Events ----------------------------------------------------------------
@@ -386,6 +405,12 @@ pub fn unsubscribe(desktop: Desktop, subscriber: Subject(Event)) -> Nil {
 }
 
 // --- Plumbing --------------------------------------------------------------
+
+/// Made by the caller, so that the time a message waits for the connection to
+/// read it counts.
+fn deadline(within: Int) -> Int {
+  native.monotonic_ms() + within
+}
 
 fn perform(desktop: Desktop, steps: List(session.Step)) -> Result(Nil, Error) {
   call(desktop, session.Perform(steps, _))

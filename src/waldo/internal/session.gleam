@@ -5,6 +5,7 @@
 //// hands the socket over, so that the actor answers calls meanwhile.
 
 import gleam/bit_array
+import gleam/bool
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/list
@@ -22,25 +23,29 @@ import waldo/internal/protocol/framebuffer.{type Framebuffer}
 import waldo/internal/protocol/wire.{type Parse, Invalid, NeedMore, Parsed}
 import waldo/key
 
+/// Deadlines are the callers' own, in monotonic milliseconds.
 pub type Message {
   FromSocket(native.SocketEvent)
   ProcessDown(process.Down)
-  TakeCapture(reply: Subject(Result(Capture, Error)))
+  TakeCapture(deadline: Int, reply: Subject(Result(Capture, Error)))
   Perform(steps: List(Step), reply: Subject(Result(Nil, Error)))
   WriteClipboard(text: String, reply: Subject(Result(Nil, Error)))
   ReadClipboard(reply: Subject(Result(Option(String), Error)))
   Describe(reply: Subject(Result(Info, Error)))
-  Resize(width: Int, height: Int, reply: Subject(Result(Nil, Error)))
+  Resize(
+    width: Int,
+    height: Int,
+    deadline: Int,
+    reply: Subject(Result(Nil, Error)),
+  )
   Subscribe(subscriber: Subject(Event), reply: Subject(Result(Nil, Error)))
   Unsubscribe(subscriber: Subject(Event))
   Close(reply: Subject(Result(Nil, Error)))
   /// Answer `True` once no update with pixels has arrived for `quiet` ms,
-  /// or `False` after `within` ms.
-  AwaitStill(quiet: Int, within: Int, reply: Subject(Result(Bool, Error)))
-  /// Time to look at the still-screen waits.
-  CheckStill
-  /// Re-ask for a full update if update number `updates` was the last one.
-  Retry(updates: Int)
+  /// or `False` at the deadline.
+  AwaitStill(quiet: Int, deadline: Int, reply: Subject(Result(Bool, Error)))
+  /// The time of something awaited has come: see `look`.
+  Look
   /// Try to connect again after a supervised connection dropped.
   Reconnect
   /// How the login that process `from` ran ended. The socket of a session is
@@ -91,29 +96,42 @@ type Phase {
   InUpdate(remaining: Int)
 }
 
-/// What answers the captures of a request. An update answering an older
-/// still-screen request may arrive first and predate their input, so captures
-/// asked for while one is outstanding wait for an update that paints the
-/// whole screen, as the answer to their full request does.
-type AnsweredBy {
-  AnyUpdate
-  WholeScreen
-  /// The update being read had begun before the captures asked, so it never
-  /// answers them.
-  WholeScreenAfterThisUpdate
+/// An outstanding full request. At most one is, so that what the server says
+/// about a full request is about this one, except after a guess. The first one
+/// has no captures. From `guess_at` on, it no longer waits for a marker: halfway
+/// to the first deadline, counted from when a caller first waited for it.
+type Request {
+  Request(captures: List(Capturing), guess_at: Option(Int), stage: Stage)
 }
 
-/// An outstanding full request; the first one and a resize's have no captures.
-type Request {
-  Request(captures: List(Subject(Result(Capture, Error))), by: AnsweredBy)
+/// One caller waiting for a capture until `deadline`.
+type Capturing {
+  Capturing(reply: Subject(Result(Capture, Error)), deadline: Int)
+}
+
+/// An update does not name the request it answers. A server that can resize
+/// announces its size for every full request, though, in an update of its own:
+/// this marker shows that the pixels after it are newer than the request.
+type Stage {
+  /// Not known to be read: pixels may be older than the request.
+  Unread
+  /// The update being read is the marker. neatvnc puts an older frame in it.
+  Marked
+  Read
 }
 
 type Resizing {
   NotResizing
-  /// Asked for before the first full update, which tells whether the server
-  /// can resize.
-  Deferred(width: Int, height: Int, reply: Subject(Result(Nil, Error)))
-  Requested(reply: Subject(Result(Nil, Error)))
+  /// Waits for the full request that is outstanding.
+  Deferred(
+    width: Int,
+    height: Int,
+    reply: Subject(Result(Nil, Error)),
+    deadline: Int,
+  )
+  /// No full request goes out before the answer or the deadline: x11vnc
+  /// announces one size for both.
+  Requested(reply: Subject(Result(Nil, Error)), deadline: Int)
 }
 
 /// What outlives a drop of a supervised connection.
@@ -142,37 +160,31 @@ type State {
     y: Int,
     /// The server's screen layout, once it has announced ExtendedDesktopSize.
     screens: Option(List(wire.Screen)),
-    /// Whether the first full update has arrived; until then capabilities
-    /// such as resizing are unknown.
-    ready: Bool,
+    /// Whether the server sends a marker for each full request, as its answer to
+    /// the last one suggests. Otherwise the first pixels after a request count
+    /// as the answer.
+    marks: Bool,
     request: Option(Request),
-    /// Whether an incremental request for still-screen waits is
-    /// outstanding. The server may hold it until something changes, so no
-    /// capture ever waits on it.
-    watch_pending: Bool,
+    /// Whether any update request has gone out since the last update ended.
+    /// The server may hold an incremental one until something changes.
+    asked: Bool,
     /// When the last rectangle with pixels was applied, whether or not its
     /// update has ended.
     last_paint: Int,
-    /// Pixels painted by the update being read.
-    painted_area: Int,
     watchers: List(Watcher),
-    /// The one pending `CheckStill`, due when the next watcher is.
-    still_check: Option(process.Timer),
-    /// Whether the update being read carried pixels. Servers answer some
-    /// requests with only size or name changes; those do not satisfy a
-    /// capture.
-    painted: Bool,
-    /// Updates read so far, to tell whether a retry is still needed.
-    updates: Int,
-    /// Whether this server sends pixels only on a further request after a
-    /// size-only update; learnt from the first retry it needed.
-    retry_at_once: Bool,
+    /// The one pending `Look`.
+    timer: Option(process.Timer),
     /// Captures that arrived after the request in flight was sent, served by
     /// the next one so that they see the screen after their own input.
-    queued: List(Subject(Result(Capture, Error))),
+    queued: List(Capturing),
     resizing: Resizing,
   )
 }
+
+/// A step of the session. A failed one keeps the state it had reached, so that
+/// nothing is answered twice and nothing received is lost.
+type Progress =
+  Result(State, #(State, Error))
 
 type Actor {
   Live(State)
@@ -242,13 +254,15 @@ fn initialise(
 
 /// Takes over a session just logged in and asks for the first full update.
 fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
+  let now = native.monotonic_ms()
   let state =
     State(
       shared:,
       socket: session.socket,
       buffer: <<>>,
       phase: Idle,
-      framebuffer: framebuffer.new(session.width, session.height),
+      framebuffer: framebuffer.new(session.width, session.height)
+        |> framebuffer.expect_all,
       name: session.name,
       zrle: native.inflate_open(),
       zlib: native.inflate_open(),
@@ -256,16 +270,12 @@ fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
       x: 0,
       y: 0,
       screens: None,
-      ready: False,
-      request: Some(Request([], AnyUpdate)),
-      watch_pending: False,
-      last_paint: native.monotonic_ms(),
-      painted_area: 0,
+      marks: False,
+      request: Some(Request(captures: [], guess_at: None, stage: Unread)),
+      asked: True,
+      last_paint: now,
       watchers: [],
-      still_check: None,
-      painted: False,
-      updates: 0,
-      retry_at_once: False,
+      timer: None,
       queued: [],
       resizing: NotResizing,
     )
@@ -284,6 +294,10 @@ fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
 }
 
 fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
+  let actor = case actor {
+    Live(state) -> Live(drop_expired(state, native.monotonic_ms()))
+    Waiting(..) -> actor
+  }
   let shared = shared(actor)
   case message, actor {
     // The same whether or not the connection is logged in.
@@ -318,7 +332,10 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
     ProcessDown(process.PortDown(..)), _ -> actor.continue(actor)
 
     FromSocket(event), Live(state) -> from_socket(state, event)
-    TakeCapture(reply), Live(state) -> take_capture(state, reply)
+    TakeCapture(deadline, reply), Live(state) -> {
+      let queued = [Capturing(reply:, deadline:), ..state.queued]
+      settle(look(State(..state, queued:)))
+    }
     Perform(steps, reply), Live(state) -> {
       let #(state, bytes) = encode_steps(state, steps)
       write(state, bytes, reply)
@@ -336,22 +353,15 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
       )
       keep(state)
     }
-    Resize(width, height, reply), Live(state) ->
-      settle(begin_resize(state, width, height, reply), state)
-    AwaitStill(quiet, within, reply), Live(state) ->
-      await_still(state, quiet, within, reply)
-    CheckStill, Live(state) -> keep(check_still(state))
-    Retry(updates), Live(state) ->
-      case updates == state.updates && option.is_some(state.request) {
-        False -> keep(state)
-        True ->
-          // Incremental: a full request would make TigerVNC answer with
-          // the desktop size again, while the screen it already marked as
-          // changed arrives for an incremental one.
-          transmit(state, update_request(state, incremental: True))
-          |> result.replace(State(..state, retry_at_once: True))
-          |> settle(state)
-      }
+    Resize(width, height, deadline, reply), Live(state) ->
+      resize(state, width, height, deadline, reply)
+    AwaitStill(quiet, deadline, reply), Live(state) -> {
+      let quiet = int.max(quiet, 0)
+      let started = native.monotonic_ms()
+      let watcher = Watcher(reply:, quiet:, started:, deadline:)
+      settle(look(State(..state, watchers: [watcher, ..state.watchers])))
+    }
+    Look, Live(state) -> settle(look(state))
     Reconnect, Live(state) -> keep(state)
     Close(reply), Live(state) -> {
       shutdown(state, error.Disconnected("closed by the client"))
@@ -375,11 +385,9 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
       process.send(reply, Ok(Nil))
       actor.stop()
     }
-    FromSocket(_), Waiting(..)
-    | Retry(_), Waiting(..)
-    | CheckStill, Waiting(..)
-    -> actor.continue(actor)
-    TakeCapture(reply), Waiting(last:, ..) -> unavailable(actor, last, reply)
+    FromSocket(_), Waiting(..) | Look, Waiting(..) -> actor.continue(actor)
+    TakeCapture(reply:, ..), Waiting(last:, ..) ->
+      unavailable(actor, last, reply)
     Perform(reply:, ..), Waiting(last:, ..) -> unavailable(actor, last, reply)
     WriteClipboard(reply:, ..), Waiting(last:, ..) ->
       unavailable(actor, last, reply)
@@ -426,14 +434,11 @@ fn keep(state: State) -> actor.Next(Actor, Message) {
   actor.continue(Live(state))
 }
 
-/// Goes on with the new state, or ends the session `state` had.
-fn settle(
-  result: Result(State, Error),
-  state: State,
-) -> actor.Next(Actor, Message) {
-  case result {
+/// Goes on, or ends the session.
+fn settle(progress: Progress) -> actor.Next(Actor, Message) {
+  case progress {
     Ok(state) -> keep(state)
-    Error(error) -> fail(state, error)
+    Error(#(state, error)) -> fail(state, error)
   }
 }
 
@@ -540,15 +545,14 @@ fn from_socket(
 ) -> actor.Next(Actor, Message) {
   case event {
     native.SocketData(data) -> {
-      let state = State(..state, buffer: bit_array.append(state.buffer, data))
-      case advance(state) {
-        Error(error) -> fail(state, error)
-        Ok(state) ->
-          native.activate(state.socket)
-          |> result.map_error(error.Disconnected)
-          |> result.replace(state)
-          |> settle(state)
-      }
+      advance(State(..state, buffer: bit_array.append(state.buffer, data)))
+      |> result.try(look)
+      |> result.try(fn(state) {
+        native.activate(state.socket)
+        |> result.map_error(disconnected(state, _))
+        |> result.replace(state)
+      })
+      |> settle
     }
     native.SocketClosed ->
       fail(state, error.Disconnected("the server closed the connection"))
@@ -557,55 +561,36 @@ fn from_socket(
   }
 }
 
-fn take_capture(
+fn resize(
   state: State,
-  reply: Subject(Result(Capture, Error)),
+  width: Int,
+  height: Int,
+  deadline: Int,
+  reply: Subject(Result(Nil, Error)),
 ) -> actor.Next(Actor, Message) {
-  case state.request {
-    Some(_) -> keep(State(..state, queued: [reply, ..state.queued]))
-    None ->
-      case transmit(state, update_request(state, incremental: False)) {
-        Ok(Nil) -> {
-          // An update under way: being read, or its first bytes (message
-          // type 0) buffered. A partial clipboard or bell message is not.
-          let by = case state.watch_pending, state.phase, state.buffer {
-            False, _, _ -> AnyUpdate
-            True, InUpdate(_), _ | True, Idle, <<0, _:bits>> ->
-              WholeScreenAfterThisUpdate
-            True, Idle, _ -> WholeScreen
-          }
-          keep(State(..state, request: Some(Request([reply], by))))
-        }
-        Error(error) -> {
-          process.send(reply, Error(error))
-          fail(state, error)
-        }
-      }
+  case state.resizing {
+    Deferred(..) | Requested(..) -> {
+      process.send(reply, Error(error.ResizeRefused("a resize is in progress")))
+      keep(state)
+    }
+    NotResizing -> {
+      let resizing = Deferred(width:, height:, reply:, deadline:)
+      let state = State(..state, resizing:)
+      settle(look(state))
+    }
   }
-}
-
-fn await_still(
-  state: State,
-  quiet: Int,
-  within: Int,
-  reply: Subject(Result(Bool, Error)),
-) -> actor.Next(Actor, Message) {
-  let now = native.monotonic_ms()
-  let watcher =
-    Watcher(
-      reply:,
-      quiet: int.max(quiet, 0),
-      started: now,
-      deadline: now + int.max(within, 0),
-    )
-  let state = check_still(State(..state, watchers: [watcher, ..state.watchers]))
-  settle(watch(state), state)
 }
 
 // --- Writing ---------------------------------------------------------------
 
-fn transmit(state: State, bytes: BitArray) -> Result(Nil, Error) {
-  native.send(state.socket, bytes) |> result.map_error(error.Disconnected)
+fn transmit(state: State, bytes: BitArray) -> Progress {
+  native.send(state.socket, bytes)
+  |> result.map_error(disconnected(state, _))
+  |> result.replace(state)
+}
+
+fn disconnected(state: State, reason: String) -> #(State, Error) {
+  #(state, error.Disconnected(reason))
 }
 
 fn write(
@@ -614,8 +599,11 @@ fn write(
   reply: Subject(Result(Nil, Error)),
 ) -> actor.Next(Actor, Message) {
   let sent = transmit(state, bytes)
-  process.send(reply, sent)
-  settle(result.replace(sent, state), state)
+  process.send(reply, case sent {
+    Ok(_) -> Ok(Nil)
+    Error(#(_, error)) -> Error(error)
+  })
+  settle(sent)
 }
 
 fn encode_steps(state: State, steps: List(Step)) -> #(State, BitArray) {
@@ -661,69 +649,217 @@ fn update_request(state: State, incremental incremental: Bool) -> BitArray {
   )
 }
 
-// --- Resizing --------------------------------------------------------------
+// --- Looking ---------------------------------------------------------------
 
-/// Sends SetDesktopSize when the server supports it, or answers `reply` at
-/// once. An error means the socket failed; `reply` has been answered.
-fn begin_resize(
-  state: State,
-  width: Int,
-  height: Int,
-  reply: Subject(Result(Nil, Error)),
-) -> Result(State, Error) {
-  case state.resizing, state.ready, state.screens {
-    Deferred(..), _, _ | Requested(_), _, _ -> {
-      process.send(reply, Error(error.ResizeRefused("a resize is in progress")))
-      Ok(state)
+/// Answers what is due and asks for what is awaited, after every event that can
+/// change either and once everything that has arrived is applied. Nothing else
+/// sends an update request or a resize, and both go out only between updates:
+/// the rest of an update that has begun is older.
+fn look(state: State) -> Progress {
+  let now = native.monotonic_ms()
+  let state = state |> answer_captures(now) |> answer_watchers(now)
+  case state.phase, state.buffer {
+    // The first bytes of an update (message type 0) may be all there is of it.
+    InUpdate(_), _ | Idle, <<0, _:bits>> -> Ok(state)
+    Idle, _ ->
+      ask_to_resize(state)
+      |> result.try(ask_for_captures(_, now))
+      |> result.try(ask_for_changes(_, now))
+  }
+  |> result.map(fn(state) { state |> time_guess(now) |> look_again(now) })
+}
+
+/// Sets when to guess, once a caller waits for the request or behind it. The
+/// time that a caller waited for its turn does not count: it says nothing about
+/// the marker.
+fn time_guess(state: State, now: Int) -> State {
+  case state.request {
+    Some(Request(guess_at: None, ..) as request) -> {
+      let guess_at =
+        list.filter(deadlines(state), fn(at) { at > now })
+        |> list.reduce(int.min)
+        |> result.map(fn(first) { { now + first } / 2 })
+        |> option.from_result
+      State(..state, request: Some(Request(..request, guess_at:)))
     }
-    NotResizing, False, _ ->
-      Ok(State(..state, resizing: Deferred(width, height, reply)))
-    NotResizing, True, None -> {
+    _ -> state
+  }
+}
+
+/// Forgets the callers that have gone: when a message is taken up, since the
+/// timer's `Look` may still be behind it, and before captures are answered,
+/// since reading an update takes time. A resize already sent stays, because its
+/// answer is still to come.
+fn drop_expired(state: State, now: Int) -> State {
+  let in_time = list.filter(_, fn(one: Capturing) { one.deadline > now })
+  let request =
+    option.map(state.request, fn(request) {
+      Request(..request, captures: in_time(request.captures))
+    })
+  let resizing = case state.resizing {
+    Deferred(deadline:, ..) if deadline <= now -> NotResizing
+    resizing -> resizing
+  }
+  State(..state, request:, queued: in_time(state.queued), resizing:)
+}
+
+/// Ends the outstanding request once the whole screen has been painted since
+/// the server read it, or once nobody waits for that any more. An unread one
+/// stays, or its marker would pass for the next one's, unless the marker does
+/// not come although the whole screen did: then this server sends none.
+fn answer_captures(state: State, now: Int) -> State {
+  let state = drop_expired(state, now)
+  case state.phase, state.request {
+    InUpdate(_), _ | Idle, None -> state
+    Idle, Some(Request(captures:, guess_at:, stage:)) -> {
+      let painted = framebuffer.is_painted(state.framebuffer)
+      let over = case stage, guess_at {
+        Read, _ -> painted || captures == []
+        _, Some(at) -> painted && at <= now
+        _, None -> False
+      }
+      use <- bool.guard(!over, state)
+      serve(state, captures)
+      State(..state, request: None, marks: state.marks && stage == Read)
+    }
+  }
+}
+
+fn serve(state: State, captures: List(Capturing)) -> Nil {
+  use <- bool.guard(captures == [], Nil)
+  let capture =
+    Capture(
+      width: framebuffer.width(state.framebuffer),
+      height: framebuffer.height(state.framebuffer),
+      pixels: framebuffer.pixels(state.framebuffer),
+    )
+  list.each(captures, fn(one) { process.send(one.reply, Ok(capture)) })
+}
+
+fn ask_to_resize(state: State) -> Progress {
+  case state.resizing, state.request, state.screens {
+    Deferred(reply:, ..), None, None -> {
       process.send(reply, Error(error.NotSupported("desktop resizing")))
-      Ok(state)
+      Ok(State(..state, resizing: NotResizing))
     }
-    NotResizing, True, Some(screens) -> {
+    Deferred(width:, height:, reply:, deadline:), None, Some(screens) -> {
       let screens = case screens {
         [first, ..] -> [wire.Screen(..first, x: 0, y: 0, w: width, h: height)]
         [] -> [wire.Screen(id: 0, x: 0, y: 0, w: width, h: height, flags: 0)]
       }
-      let request = wire.set_desktop_size(width, height, screens)
-      // The server answers inside a framebuffer update, so one must be asked
-      // for; a full one, since the whole screen changes.
-      let #(bytes, outstanding) = case state.request {
-        Some(outstanding) -> #(request, outstanding)
-        None -> #(
-          bit_array.append(request, update_request(state, incremental: False)),
-          Request([], AnyUpdate),
-        )
-      }
-      case transmit(state, bytes) {
-        Ok(Nil) ->
-          Ok(
-            State(
-              ..state,
-              resizing: Requested(reply),
-              request: Some(outstanding),
-            ),
-          )
-        Error(error) -> {
-          process.send(reply, Error(error))
-          Error(error)
-        }
-      }
+      State(..state, resizing: Requested(reply:, deadline:))
+      |> transmit(wire.set_desktop_size(width, height, screens))
     }
+    _, _, _ -> Ok(state)
+  }
+}
+
+fn ask_for_captures(state: State, now: Int) -> Progress {
+  let resizing = case state.resizing {
+    Requested(deadline:, ..) -> deadline > now
+    Deferred(..) | NotResizing -> False
+  }
+  case state.queued, state.request, resizing {
+    [_, ..] as captures, None, False -> {
+      let request = Some(Request(captures:, guess_at: None, stage: Unread))
+      let framebuffer = framebuffer.expect_all(state.framebuffer)
+      State(..state, request:, framebuffer:, queued: [], asked: True)
+      |> transmit(update_request(state, incremental: False))
+    }
+    _, _, _ -> Ok(state)
+  }
+}
+
+/// Keeps one request outstanding while anyone waits. TigerVNC sends the pixels
+/// of a full request only for the next request, a server may paint the screen in
+/// parts, and x11vnc answers a resize only inside an update.
+fn ask_for_changes(state: State, now: Int) -> Progress {
+  let awaited =
+    state.watchers != [] || list.any(deadlines(state), fn(at) { at > now })
+  case awaited && !state.asked {
+    True ->
+      State(..state, asked: True)
+      |> transmit(update_request(state, incremental: True))
+    False -> Ok(state)
+  }
+}
+
+/// The captures not answered yet.
+fn captures(state: State) -> List(Capturing) {
+  case state.request {
+    Some(request) -> list.append(request.captures, state.queued)
+    None -> state.queued
+  }
+}
+
+/// When the captures and the resize not answered yet run out of time.
+fn deadlines(state: State) -> List(Int) {
+  let captures = list.map(captures(state), fn(one) { one.deadline })
+  case state.resizing {
+    Requested(deadline:, ..) | Deferred(deadline:, ..) -> [deadline, ..captures]
+    NotResizing -> captures
+  }
+}
+
+/// Sets the one timer for the next time that something is due.
+fn look_again(state: State, now: Int) -> State {
+  option.map(state.timer, process.cancel_timer)
+  let timer =
+    list.map(state.watchers, fn(watcher) {
+      case still_since(state, watcher) {
+        Some(since) -> int.min(since + watcher.quiet, watcher.deadline)
+        None -> watcher.deadline
+      }
+    })
+    |> list.append(case state.request {
+      Some(Request(guess_at: Some(at), ..)) -> [at]
+      _ -> []
+    })
+    |> list.append(deadlines(state))
+    |> list.filter(fn(at) { at > now })
+    |> list.reduce(int.min)
+    |> result.map(fn(at) {
+      process.send_after(state.shared.self, at - now, Look)
+    })
+    |> option.from_result
+  State(..state, timer:)
+}
+
+/// Answers the waits whose screen has been still for their quiet period or
+/// whose limit has passed.
+fn answer_watchers(state: State, now: Int) -> State {
+  let watchers =
+    list.filter(state.watchers, fn(watcher) {
+      let since = still_since(state, watcher)
+      case still_verdict(since, watcher.quiet, watcher.deadline, now) {
+        Some(still) -> {
+          process.send(watcher.reply, Ok(still))
+          False
+        }
+        None -> True
+      }
+    })
+  State(..state, watchers:)
+}
+
+/// Since when the screen has been still, or `None` while something is still to
+/// come: the rest of what has begun to arrive, or the answer to a full request.
+fn still_since(state: State, watcher: Watcher) -> Option(Int) {
+  case state.phase, state.buffer, state.request {
+    Idle, <<>>, None -> Some(int.max(watcher.started, state.last_paint))
+    _, _, _ -> None
   }
 }
 
 // --- Reading ---------------------------------------------------------------
 
 /// Consumes every complete message in the buffer.
-fn advance(state: State) -> Result(State, Error) {
+fn advance(state: State) -> Progress {
   case state.phase {
     Idle ->
       case wire.server_message(state.buffer) {
         NeedMore -> Ok(state)
-        Invalid(reason) -> Error(error.ProtocolViolation(reason))
+        Invalid(reason) -> Error(#(state, error.ProtocolViolation(reason)))
         Parsed(message, rest) -> {
           let state = State(..state, buffer: rest)
           case message {
@@ -741,24 +877,18 @@ fn advance(state: State) -> Result(State, Error) {
           }
         }
       }
-    InUpdate(0) -> finish_update(state) |> result.try(advance)
+    InUpdate(0) -> advance(finish_update(state))
     InUpdate(remaining) ->
       case wire.rectangle_header(state.buffer) {
         NeedMore -> Ok(state)
-        Invalid(reason) -> Error(error.ProtocolViolation(reason))
+        Invalid(reason) -> Error(#(state, error.ProtocolViolation(reason)))
         Parsed(header, body) ->
           case rectangle(state, header, body) {
-            Error(error) -> Error(error)
+            Error(error) -> Error(#(state, error))
             Ok(None) -> Ok(state)
             Ok(Some(#(state, rest, done))) -> {
               let state = case header.encoding >= 0 {
-                True ->
-                  State(
-                    ..state,
-                    painted: True,
-                    painted_area: state.painted_area + header.w * header.h,
-                    last_paint: native.monotonic_ms(),
-                  )
+                True -> painted(state)
                 False -> state
               }
               let phase = case done {
@@ -889,7 +1019,7 @@ fn extended_desktop_size(
 ) -> State {
   let state = State(..state, screens: Some(screens))
   case reason, state.resizing {
-    1, Requested(reply) -> {
+    1, Requested(reply:, ..) -> {
       let state = State(..state, resizing: NotResizing)
       case status {
         0 -> {
@@ -902,7 +1032,16 @@ fn extended_desktop_size(
         }
       }
     }
-    _, _ -> resized(state, width, height)
+    _, _ -> {
+      let request = case state.request {
+        // The marker. Pixels counted without one count no more.
+        Some(request) if request.stage == Unread || !state.marks ->
+          Some(Request(..request, stage: Marked))
+        request -> request
+      }
+      // After a guess, the marker can come when no request is outstanding.
+      resized(State(..state, marks: True, request:), width, height)
+    }
   }
 }
 
@@ -915,165 +1054,53 @@ fn resize_status(status: Int) -> String {
   }
 }
 
-/// How long to wait for pixels after an update that carried none before
-/// asking again.
-const retry_after = 100
-
-fn finish_update(state: State) -> Result(State, Error) {
-  let whole =
-    framebuffer.width(state.framebuffer) * framebuffer.height(state.framebuffer)
-  let #(serves, request) = case state.request {
-    None -> #(True, None)
-    Some(Request(captures:, by:)) ->
-      case by {
-        AnyUpdate -> #(True, state.request)
-        WholeScreen -> #(state.painted_area >= whole, state.request)
-        WholeScreenAfterThisUpdate -> #(
-          False,
-          Some(Request(captures, WholeScreen)),
-        )
-      }
+/// Pixels have been applied. They answer the request if there is no marker to
+/// tell.
+fn painted(state: State) -> State {
+  let request = case state.request, state.marks {
+    Some(Request(stage: Unread, ..) as request), False ->
+      Some(Request(..request, stage: Read))
+    request, _ -> request
   }
-  let painted = state.painted
-  // Whatever answered, the server has no request of ours held any more: it
-  // merges outstanding requests into the update it sends.
-  let state =
-    State(
-      ..state,
-      phase: Idle,
-      updates: state.updates + 1,
-      watch_pending: False,
-      painted: False,
-      painted_area: 0,
-      request:,
-    )
-  case painted, serves {
-    True, True -> finish_painted_update(state)
-    // An older answer to a watch request: the captures wait for the answer
-    // to their own full request, which is still to come.
-    True, False -> Ok(state)
-    False, _ -> finish_pixel_less_update(state)
-  }
-  |> result.try(watch)
+  State(..state, request:, last_paint: native.monotonic_ms())
 }
 
-/// Keeps one incremental request outstanding while anyone waits for a
-/// still screen and no other request is.
-fn watch(state: State) -> Result(State, Error) {
-  case state.watchers, state.request, state.watch_pending {
-    [_, ..], None, False ->
-      transmit(state, update_request(state, incremental: True))
-      |> result.replace(State(..state, watch_pending: True))
-    _, _, _ -> Ok(state)
-  }
-}
-
-/// Answers the waits whose screen has been still for their quiet period
-/// or whose limit has passed, and looks again when the next one is due.
-/// The new timer replaces the pending one, so a session never holds two.
-fn check_still(state: State) -> State {
-  case state.still_check {
-    Some(timer) -> {
-      process.cancel_timer(timer)
-      Nil
-    }
-    None -> Nil
-  }
+/// Captures are answered here and not only by `look`, before a later update
+/// that has already arrived paints over the screen.
+fn finish_update(state: State) -> State {
   let now = native.monotonic_ms()
-  let remaining =
-    list.filter(state.watchers, fn(watcher) {
-      let since = int.max(watcher.started, state.last_paint)
-      case still_verdict(since, watcher.quiet, watcher.deadline, now) {
-        Some(still) -> {
-          process.send(watcher.reply, Ok(still))
-          False
-        }
-        None -> True
-      }
-    })
-  // Monotonic time can be negative, so the earliest due time is an Option.
-  let next =
-    list.fold(remaining, None, fn(next, watcher) {
-      let since = int.max(watcher.started, state.last_paint)
-      let due = int.min(since + watcher.quiet, watcher.deadline)
-      case next {
-        Some(next) if next <= due -> Some(next)
-        _ -> Some(due)
-      }
-    })
-  let still_check =
-    option.map(next, fn(due) {
-      process.send_after(state.shared.self, int.max(due - now, 1), CheckStill)
-    })
-  State(..state, watchers: remaining, still_check:)
+  let state = State(..state, phase: Idle, asked: False)
+  case state.request {
+    Some(Request(stage: Marked, ..) as request) -> {
+      let request = Some(Request(..request, stage: Read))
+      let framebuffer = framebuffer.expect_all(state.framebuffer)
+      State(..state, request:, framebuffer:)
+    }
+    _ -> state
+  }
+  |> answer_captures(now)
 }
 
 /// Whether a wait is over at `now`: `Some(True)` when the screen has been
-/// still for `quiet` ms since `since` and that happened by the deadline,
+/// still for `quiet` ms since `since`, if it is, and that happened by the
+/// deadline,
 /// `Some(False)` once the deadline passed first, `None` while neither.
 /// Comparing the two due times, not only each with `now`, keeps a late
 /// check from turning an expired wait into a still one.
 pub fn still_verdict(
-  since: Int,
+  since: Option(Int),
   quiet: Int,
   deadline: Int,
   now: Int,
 ) -> Option(Bool) {
-  let still_at = since + quiet
-  case still_at <= deadline && now >= still_at, now >= deadline {
+  let still = case since {
+    Some(since) -> since + quiet <= int.min(deadline, now)
+    None -> False
+  }
+  case still, now >= deadline {
     True, _ -> Some(True)
     False, True -> Some(False)
     False, False -> None
-  }
-}
-
-fn finish_pixel_less_update(state: State) -> Result(State, Error) {
-  // Some servers follow a size-only update with the pixels for the same
-  // request (x11vnc); others wait for another request (TigerVNC).
-  case state.request, state.retry_at_once {
-    // An update no capture waits for, such as one answering a still-screen
-    // wait: nothing to retry.
-    None, _ -> Ok(state)
-    Some(_), True ->
-      transmit(state, update_request(state, incremental: True))
-      |> result.replace(state)
-    Some(_), False -> {
-      process.send_after(state.shared.self, retry_after, Retry(state.updates))
-      Ok(state)
-    }
-  }
-}
-
-fn finish_painted_update(state: State) -> Result(State, Error) {
-  let capture =
-    Capture(
-      width: framebuffer.width(state.framebuffer),
-      height: framebuffer.height(state.framebuffer),
-      pixels: framebuffer.pixels(state.framebuffer),
-    )
-  list.each(captures(state), fn(reply) { process.send(reply, Ok(capture)) })
-  let state = State(..state, ready: True, request: None)
-  use state <- result.try(case state.resizing {
-    Deferred(width, height, reply) ->
-      begin_resize(State(..state, resizing: NotResizing), width, height, reply)
-    NotResizing | Requested(_) -> Ok(state)
-  })
-  let served =
-    State(..state, queued: [], request: Some(Request(state.queued, AnyUpdate)))
-  case state.queued, state.request {
-    [], _ -> Ok(state)
-    _, Some(_) -> Ok(served)
-    _, None ->
-      transmit(state, update_request(state, incremental: False))
-      |> result.replace(served)
-  }
-}
-
-/// The captures the outstanding request serves.
-fn captures(state: State) -> List(Subject(Result(Capture, Error))) {
-  case state.request {
-    Some(request) -> request.captures
-    None -> []
   }
 }
 
@@ -1091,14 +1118,12 @@ fn shutdown(state: State, reason: Error) -> Nil {
   native.close(state.socket)
   native.inflate_close(state.zrle)
   native.inflate_close(state.zlib)
-  list.each(list.append(captures(state), state.queued), fn(reply) {
-    process.send(reply, Error(reason))
-  })
+  list.each(captures(state), fn(one) { process.send(one.reply, Error(reason)) })
   list.each(state.watchers, fn(watcher) {
     process.send(watcher.reply, Error(reason))
   })
   case state.resizing {
-    Requested(reply) | Deferred(reply:, ..) ->
+    Requested(reply:, ..) | Deferred(reply:, ..) ->
       process.send(reply, Error(reason))
     NotResizing -> Nil
   }

@@ -251,6 +251,31 @@ pub fn framebuffer_put_below_the_screen_changes_nothing_test() {
     == fb
 }
 
+/// Every way to paint a row of four pixels in three goes.
+pub fn framebuffer_is_painted_once_every_pixel_is_test() {
+  let columns = [0, 1, 2, 3]
+  let spans =
+    list.flat_map(columns, fn(from) {
+      list.filter(columns, fn(to) { to >= from })
+      |> list.map(fn(to) { #(from, to) })
+    })
+  let blank = framebuffer.new(4, 1) |> framebuffer.expect_all
+  use first <- list.each(spans)
+  use second <- list.each(spans)
+  use third <- list.each(spans)
+  let goes = [first, second, third]
+  let fb =
+    list.fold(goes, blank, fn(fb, span) {
+      let w = span.1 - span.0 + 1
+      framebuffer.put(fb, span.0, 0, w, 1, <<0:size(w)-unit(32)>>)
+    })
+  let whole =
+    list.all(columns, fn(column) {
+      list.any(goes, fn(span) { span.0 <= column && column <= span.1 })
+    })
+  assert framebuffer.is_painted(fb) == whole
+}
+
 pub fn framebuffer_copy_test() {
   let assert Ok(fb) =
     framebuffer.new(3, 1)
@@ -508,15 +533,18 @@ pub fn crop_and_pixel_test() {
 pub fn still_verdict_test() {
   // Still once the quiet period passed before the deadline, even when the
   // check runs late.
-  assert session.still_verdict(0, 300, 5000, 300) == Some(True)
-  assert session.still_verdict(0, 300, 5000, 9000) == Some(True)
+  assert session.still_verdict(Some(0), 300, 5000, 300) == Some(True)
+  assert session.still_verdict(Some(0), 300, 5000, 9000) == Some(True)
   // Waiting while neither is due.
-  assert session.still_verdict(0, 300, 5000, 299) == None
+  assert session.still_verdict(Some(0), 300, 5000, 299) == None
   // The deadline comes first: kept changing, however late the check.
-  assert session.still_verdict(0, 301, 300, 300) == Some(False)
-  assert session.still_verdict(0, 301, 300, 302) == Some(False)
+  assert session.still_verdict(Some(0), 301, 300, 300) == Some(False)
+  assert session.still_verdict(Some(0), 301, 300, 302) == Some(False)
   // A recent change moves the quiet period past the deadline.
-  assert session.still_verdict(4900, 300, 5000, 5000) == Some(False)
+  assert session.still_verdict(Some(4900), 300, 5000, 5000) == Some(False)
+  // Never still while something is to come, not even for no time at all.
+  assert session.still_verdict(None, 0, 5000, 300) == None
+  assert session.still_verdict(None, 0, 5000, 5000) == Some(False)
 }
 
 @external(erlang, "scripted_server_ffi", "split_update")
