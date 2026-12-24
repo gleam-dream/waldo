@@ -164,7 +164,8 @@ pub fn info(desktop: Desktop) -> Result(Info, Error) {
 ///
 /// With any server, a size that takes longer than half of the timeout to arrive
 /// can cause an old picture, and once more on the next screenshot. A longer
-/// timeout makes this less likely. A screen of size 0x0 gives an empty image.
+/// timeout makes this less likely. A screen whose width or height is
+/// 0 gives an empty image.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
   call(desktop, session.TakeCapture(deadline(desktop.timeout), _))
   |> result.map(fn(capture) {

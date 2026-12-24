@@ -676,7 +676,8 @@ pub fn a_screen_with_something_to_come_is_not_still_test() {
 
 /// The server has nothing to send for such a screen.
 pub fn a_screen_without_area_holds_nothing_up_test() {
-  let init = <<0:32, 32, 24, 0, 1, 255:48, 0, 8, 16, 0:24, 0:32>>
+  use #(width, height) <- list.each([#(0, 0), #(0, 3), #(3, 0)])
+  let init = <<width:16, height:16, 32, 24, 0, 1, 255:48, 0, 8, 16, 0:24, 0:32>>
   let config =
     scripted.config([
       list.append(scripted.version("008"), [
@@ -691,7 +692,7 @@ pub fn a_screen_without_area_holds_nothing_up_test() {
   let assert Ok(desktop) = waldo.connect(config)
   let desktop = waldo.with_timeout(desktop, 500)
   let assert Ok(shot) = waldo.screenshot(desktop)
-  assert shot.width == 0 && shot.height == 0 && shot.pixels == <<>>
+  assert #(shot.width, shot.height, shot.pixels) == #(width, height, <<>>)
   assert waldo.resize(desktop, 8, 2)
     == Error(error.NotSupported("desktop resizing"))
   waldo.close(desktop)

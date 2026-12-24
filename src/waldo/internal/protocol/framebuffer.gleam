@@ -107,8 +107,10 @@ fn without(spans: List(#(Int, Int)), from: Int, to: Int) -> List(#(Int, Int)) {
 
 /// Counts every pixel as unpainted from now on; the picture stays.
 pub fn expect_all(framebuffer: Framebuffer) -> Framebuffer {
-  let row = [#(0, framebuffer.width)]
-  let unpainted = dict.map_values(framebuffer.rows, fn(_, _) { row })
+  let unpainted = case framebuffer.width {
+    0 -> dict.new()
+    width -> dict.map_values(framebuffer.rows, fn(_, _) { [#(0, width)] })
+  }
   Framebuffer(..framebuffer, unpainted:)
 }
 
