@@ -640,6 +640,35 @@ pub fn unsubscribing_from_a_name_released_before_the_send_does_nothing_test() {
   waldo.unsubscribe(waldo.with_timeout(waldo.named(name), 0), events)
 }
 
+pub fn every_handle_starts_with_ten_seconds_test() {
+  let name = process.new_name("waldo_default_timeout")
+  let desktop = waldo.named(name)
+  assert desktop == waldo.with_timeout(desktop, 10_000)
+
+  // Nothing listens on this port; the process starts and tries again later.
+  let config = Config(..config.new("127.0.0.1"), port: 1)
+  let assert Ok(started) = waldo.supervised(config, name).start()
+  process.unlink(started.pid)
+  assert started.data == desktop
+  waldo.close(desktop)
+}
+
+pub fn a_handle_waits_for_its_own_timeout_test() {
+  let name = process.new_name("waldo_silent")
+  let silent = process.spawn_unlinked(fn() { process.sleep_forever() })
+  let assert Ok(Nil) = process.register(silent, name)
+  let desktop = waldo.named(name) |> waldo.with_timeout(200)
+
+  let start = native.monotonic_ms()
+  assert waldo.wait_until_still(desktop, 10, 100) == Error(error.Timeout)
+  let waited = native.monotonic_ms() - start
+  assert waited >= 300 && waited < 5000
+
+  // A negative timeout does not wait, and does not crash the caller.
+  assert waldo.info(waldo.with_timeout(desktop, -1)) == Error(error.Timeout)
+  process.kill(silent)
+}
+
 /// Runs `body` while a process that ran `prepare` under `name` keeps
 /// releasing and retaking it.
 fn while_flickering(

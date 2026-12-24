@@ -130,10 +130,10 @@ pub fn named(name: Name(Message)) -> Desktop {
   Desktop(process.named_subject(name), default_timeout)
 }
 
-/// The same connection with another operation timeout, in milliseconds. Other
-/// handles to it keep theirs.
+/// The same connection with another operation timeout, in milliseconds; a
+/// negative one counts as 0. Other handles to it keep theirs.
 pub fn with_timeout(desktop: Desktop, timeout: Int) -> Desktop {
-  Desktop(..desktop, timeout:)
+  Desktop(..desktop, timeout: int.max(timeout, 0))
 }
 
 /// Logs out and closes the connection. Closing a closed connection does
