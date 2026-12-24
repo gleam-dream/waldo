@@ -18,6 +18,7 @@
 - What is still to be painted is kept as spans per row in the framebuffer, next to the rows themselves, so its cost follows that of writing the pixels.
 - Known limits:
   - A size announcement that the server sends on its own, such as for another client's resize, passes for the marker if it arrives between a full request and that request's marker.
+  - A server that announces its size only when it changes makes the next screenshot after each change take half of its time, as with UltraVNC's first one.
   - This also affects a server that follows the rule: a marker that takes longer than half of the caller's remaining time is not waited for if the whole screen was painted meanwhile. That screenshot can miss the latest input, and so can the next one, because the late marker can pass for its marker.
   - A server that sends neither a marker nor the whole screen for a full request holds up the later screenshots and resizes until the connection ends. Before this decision, a server that painted only parts got a picture returned there.
 - Not checked against real servers: neatvnc and UltraVNC. Both rules above come from their source and are tested with scripts.

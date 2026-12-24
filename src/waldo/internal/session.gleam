@@ -1018,15 +1018,16 @@ fn extended_desktop_size(
         }
       }
     }
-    _, _ ->
-      case state.request {
+    _, _ -> {
+      let request = case state.request {
         // The marker. Pixels counted without one count no more.
-        Some(request) if request.stage == Unread || !state.marks -> {
-          let request = Some(Request(..request, stage: Marked))
-          resized(State(..state, marks: True, request:), width, height)
-        }
-        _ -> resized(state, width, height)
+        Some(request) if request.stage == Unread || !state.marks ->
+          Some(Request(..request, stage: Marked))
+        request -> request
       }
+      // After a guess, the marker can come when no request is outstanding.
+      resized(State(..state, marks: True, request:), width, height)
+    }
   }
 }
 

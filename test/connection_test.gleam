@@ -334,6 +334,31 @@ pub fn a_screenshot_that_waited_its_turn_waits_for_the_marker_test() {
   waldo.close(desktop)
 }
 
+/// The marker of a request that was answered by a guess comes late, and an older
+/// picture comes before the next one's.
+pub fn a_late_marker_between_screenshots_is_believed_test() {
+  let desktop =
+    resizable([
+      Await(scripted.full_request),
+      paint(scripted.square(4, old)),
+      Await(wire.pointer_event(0, 1, 1)),
+      marker(),
+      Send(<<2>>),
+      Await(scripted.full_request),
+      paint(scripted.square(4, old)),
+      marker(),
+      paint(scripted.square(4, new)),
+    ])
+  let events = process.new_subject()
+  let assert Ok(Nil) = waldo.subscribe(desktop, events)
+  assert screen_colour(waldo.with_timeout(desktop, 500)) == <<255, 0, 0>>
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  // The client has read the marker by then.
+  assert process.receive(events, 5000) == Ok(event.Bell)
+  assert screen_colour(desktop) == <<0, 255, 0>>
+  waldo.close(desktop)
+}
+
 /// As neatvnc, which sends the frame it was encoding with its size.
 pub fn pixels_in_the_markers_own_update_do_not_count_test() {
   let desktop =
