@@ -320,8 +320,8 @@ pub fn keys_release_in_reverse_order_test() {
   sends([wire.key_event(False, control)], waldo.key_up(_, key.control))
 }
 
-/// A character that no key types is refused before anything is sent.
-pub fn text_that_cannot_be_typed_sends_nothing_test() {
+/// Text and chords are read whole before anything is sent.
+pub fn text_or_a_chord_that_is_refused_sends_nothing_test() {
   let next = process.new_subject()
   let config =
     scripted.config([
@@ -332,6 +332,8 @@ pub fn text_that_cannot_be_typed_sends_nothing_test() {
     ])
   let assert Ok(desktop) = waldo.connect(config)
   assert waldo.type_text(desktop, "a\u{1}b") == Error(error.CannotType("\u{1}"))
+  assert waldo.press(desktop, "a+nope")
+    == Error(error.InvalidChord(key.UnknownKey("nope")))
   let assert Ok(Nil) = waldo.move(desktop, 1, 1)
   assert process.receive(next, 5000) == Ok(Nil)
   waldo.close(desktop)

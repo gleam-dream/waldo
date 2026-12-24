@@ -117,9 +117,11 @@
   #section(title: "End-to-end walkthrough", lead: "Connect, look, act, look again.", body: [
     *Connect.* `connect` starts the connection process, which opens TCP,
     agrees the protocol version, chooses a #term("term-security-type"),
-    upgrades to TLS for VeNCrypt, logs in and reads the desktop size and name,
-    all within the connect timeout. It sets a 32-bit true-colour pixel format,
-    lists its encodings (ZRLE first) and asks for the whole screen.
+    upgrades to TLS for VeNCrypt, logs in and reads the desktop size and name.
+    The connect timeout is one deadline for all of it. A send is not cut short
+    at the deadline, but the time it takes counts. The connection then sets a
+    32-bit true-colour pixel format, lists its encodings (ZRLE first) and asks
+    for the whole screen.
 
     *Look.* `screenshot` asks for the whole screen and waits for an update
     with pixels. Some servers answer a full request with a
@@ -204,10 +206,12 @@
         [Every operation returns within the handle's timeout;
           `wait_until_still` within its own limit plus that timeout.],
         [An unparseable chord returns `InvalidChord` and sends nothing.],
-        [A text with a character that no key types returns `CannotType` and
-          sends nothing.],
+        [A text with a control character that has no key returns `CannotType`
+          and sends nothing. Any other character is sent, and a line end, also
+          one of two characters, is one Enter. A server may ignore a character
+          it has no key for, which waldo cannot know.],
         [Two keys are equal exactly when the server receives the same number,
-          and a number that is no keysym cannot become a key.],
+          and a number outside the keysym ranges cannot become a key.],
         [A screen that keeps changing past the limit is an answer
           (`KeptChanging`), not an error.],
         [The native shim (`waldo_ffi.erl`) binds sockets, TLS, zlib, crypto
@@ -244,8 +248,9 @@
       invariants: (
         [`Required` encryption accepts only VeNCrypt TLS subtypes, and
           anonymous TLS only when verification is `Unverified`.],
-        [One limit, the connect timeout, covers the whole login, TLS
-          included, and running out of it is always a `Timeout`.],
+        [One limit, the connect timeout, covers connecting, TLS and every wait
+          for the server's bytes during a login, and running out of it is
+          always a `Timeout`. A send has no limit of its own.],
         [A failed login closes the socket before returning.],
         [One process at a time reads or writes the socket: the login process of
           a supervised connection until it hands the socket over, then the
@@ -261,12 +266,6 @@
           began after the capture asked serves it.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
-        [A send waits until the server has taken the earlier bytes, and reads
-          what comes meanwhile, up to 64 MB, to be handled after the wait.
-          When no byte is seen to move either way for as long as the connect
-          timeout, the session ends as a drop. Bytes taken show only in steps,
-          of about 1 MB on Linux, so a slow but healthy reader, below about
-          100 kB a second with the default limit, can be dropped too.],
         [On a drop every waiting caller is answered before the session state
           is discarded.],
         [A subscriber is forgotten when its process exits; a process that

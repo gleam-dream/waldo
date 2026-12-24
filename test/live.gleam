@@ -16,6 +16,7 @@ import waldo/error
 import waldo/event
 import waldo/image
 import waldo/internal/native
+import waldo/key
 
 @external(erlang, "live_ffi", "sh")
 fn sh(command: String) -> String
@@ -208,7 +209,8 @@ fn keyboard() -> Nil {
   })
 
   step("an unknown chord sends nothing")
-  let assert Error(error.InvalidChord(_)) = waldo.press(desktop, "ctrl+nope")
+  let assert Error(error.InvalidChord(key.UnknownKey("nope"))) =
+    waldo.press(desktop, "ctrl+nope")
 
   step("a screenshot after typing is answered")
   let assert Ok(Nil) = waldo.type_text(desktop, "clear\n")
