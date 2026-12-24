@@ -622,6 +622,58 @@ pub fn nothing_is_sent_for_a_call_read_after_its_time_test() {
   })
 }
 
+/// An update without pixels and a change that arrived together, read once the
+/// quiet period has passed.
+pub fn a_change_that_has_arrived_is_not_still_test() {
+  let asked = process.new_subject()
+  let gate = process.spawn_unlinked(process.sleep_forever)
+  let change = scripted.update([scripted.square(1, new)])
+  let #(desktop, connection) =
+    supervise_process(
+      scripted.config([
+        list.append(first_screen(), [
+          Await(scripted.incremental_request),
+          Tell(asked),
+          Outlive(gate),
+          Send(<<scripted.update([]):bits, change:bits>>),
+        ]),
+      ]),
+    )
+  let still =
+    scripted.in_background(fn() { waldo.wait_until_still(desktop, 500, 5000) })
+  let assert Ok(Nil) = process.receive(asked, 5000)
+  suspend(connection)
+  process.kill(gate)
+  process.sleep(700)
+  resume(connection)
+  assert process.receive(still, 200) == Error(Nil)
+  assert process.receive(still, 5000) == Ok(Ok(waldo.Still))
+  waldo.close(desktop)
+}
+
+pub fn a_screen_with_something_to_come_is_not_still_test() {
+  let keeps_changing = fn(steps, before) {
+    let desktop = resizable(list.append(steps, [Closed]))
+    before(desktop)
+    assert waldo.wait_until_still(desktop, 200, 600) == Ok(waldo.KeptChanging)
+    waldo.close(desktop)
+  }
+  let begun = fn(bytes) {
+    keeps_changing([Await(scripted.incremental_request), Send(bytes)], fn(_) {
+      Nil
+    })
+  }
+  // A part of an update's header, and the whole header alone.
+  begun(<<0, 0>>)
+  begun(<<0, 0, 1:16>>)
+  // A screenshot without an answer.
+  let asked = process.new_subject()
+  use desktop <- keeps_changing([Await(scripted.full_request), Tell(asked)])
+  let _ = scripted.in_background(fn() { waldo.screenshot(desktop) })
+  let assert Ok(Nil) = process.receive(asked, 5000)
+  Nil
+}
+
 /// The server answers the resize, repaints for it and only then reads what
 /// the client did next.
 pub fn a_screenshot_after_a_resize_shows_later_input_test() {

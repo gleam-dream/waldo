@@ -540,6 +540,7 @@ fn from_socket(
   case event {
     native.SocketData(data) -> {
       advance(State(..state, buffer: bit_array.append(state.buffer, data)))
+      |> result.try(look)
       |> result.try(fn(state) {
         native.activate(state.socket)
         |> result.map_error(disconnected(state, _))
@@ -645,17 +646,17 @@ fn update_request(state: State, incremental incremental: Bool) -> BitArray {
 // --- Looking ---------------------------------------------------------------
 
 /// Answers what is due and asks for what is awaited, after every event that can
-/// change either. Nothing else sends an update request or a resize, and both go
-/// out only between updates: the rest of an update that has begun is older.
+/// change either and once everything that has arrived is applied. Nothing else
+/// sends an update request or a resize, and both go out only between updates:
+/// the rest of an update that has begun is older.
 fn look(state: State) -> Progress {
   let now = native.monotonic_ms()
-  let state = answer_watchers(state, now)
+  let state = state |> answer_captures(now) |> answer_watchers(now)
   case state.phase, state.buffer {
-    InUpdate(_), _ -> Ok(state)
     // The first bytes of an update (message type 0) may be all there is of it.
-    Idle, <<0, _:bits>> -> Ok(answer_captures(state, now))
+    InUpdate(_), _ | Idle, <<0, _:bits>> -> Ok(state)
     Idle, _ ->
-      ask_to_resize(answer_captures(state, now), now)
+      ask_to_resize(state, now)
       |> result.try(ask_for_captures(_, now))
       |> result.try(ask_for_changes(_, now))
   }
@@ -667,9 +668,9 @@ fn look(state: State) -> Progress {
 /// stays, or its marker would pass for the next one's, unless the marker does
 /// not come although the whole screen did: then this server sends none.
 fn answer_captures(state: State, now: Int) -> State {
-  case state.request {
-    None -> state
-    Some(request) -> {
+  case state.phase, state.request {
+    InUpdate(_), _ | Idle, None -> state
+    Idle, Some(request) -> {
       let painted = framebuffer.is_painted(state.framebuffer)
       let read = request.stage == Read
       let unmarked =
@@ -781,7 +782,8 @@ fn look_again(state: State, now: Int) -> State {
   option.map(state.timer, process.cancel_timer)
   let timer =
     list.map(state.watchers, fn(watcher) {
-      int.min(still_since(state, watcher) + watcher.quiet, watcher.deadline)
+      let since = still_since(state, watcher, now)
+      int.min(since + watcher.quiet, watcher.deadline)
     })
     |> list.append(option.map(state.request, guess_times) |> option.unwrap([]))
     |> list.append(deadlines(state))
@@ -799,7 +801,7 @@ fn look_again(state: State, now: Int) -> State {
 fn answer_watchers(state: State, now: Int) -> State {
   let watchers =
     list.filter(state.watchers, fn(watcher) {
-      let since = still_since(state, watcher)
+      let since = still_since(state, watcher, now)
       case still_verdict(since, watcher.quiet, watcher.deadline, now) {
         Some(still) -> {
           process.send(watcher.reply, Ok(still))
@@ -811,8 +813,13 @@ fn answer_watchers(state: State, now: Int) -> State {
   State(..state, watchers:)
 }
 
-fn still_since(state: State, watcher: Watcher) -> Int {
-  int.max(watcher.started, state.last_paint)
+/// Since when the screen has been still. It is not while anything is still to
+/// come: the rest of what has begun to arrive, or the answer to a full request.
+fn still_since(state: State, watcher: Watcher, now: Int) -> Int {
+  case state.phase, state.buffer, state.request {
+    Idle, <<>>, None -> int.max(watcher.started, state.last_paint)
+    _, _, _ -> now
+  }
 }
 
 // --- Reading ---------------------------------------------------------------
@@ -841,7 +848,7 @@ fn advance(state: State) -> Progress {
           }
         }
       }
-    InUpdate(0) -> finish_update(state) |> look |> result.try(advance)
+    InUpdate(0) -> advance(finish_update(state))
     InUpdate(remaining) ->
       case wire.rectangle_header(state.buffer) {
         NeedMore -> Ok(state)
@@ -1028,6 +1035,8 @@ fn painted(state: State) -> State {
   State(..state, request:, last_paint: native.monotonic_ms())
 }
 
+/// Captures are answered here and not only by `look`, before a later update
+/// that has already arrived paints over the screen.
 fn finish_update(state: State) -> State {
   let state = State(..state, phase: Idle, asked: False)
   case state.request {
@@ -1038,6 +1047,7 @@ fn finish_update(state: State) -> State {
     }
     _ -> state
   }
+  |> answer_captures(native.monotonic_ms())
 }
 
 /// Whether a wait is over at `now`: `Some(True)` when the screen has been

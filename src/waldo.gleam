@@ -64,7 +64,8 @@ pub type Stillness {
   /// No update with pixels arrived for the quiet period.
   Still
   /// The screen was still changing when the limit passed, as a clock with
-  /// seconds or a video keeps it; take the screenshot anyway.
+  /// seconds or a video keeps it; take the screenshot anyway. Also when the
+  /// server had not finished an update or the answer to a screenshot.
   KeptChanging
 }
 

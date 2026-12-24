@@ -283,7 +283,8 @@
           resize whose caller has timed out is not sent. The caller makes the
           deadline, so the time before the connection reads the call counts.],
         [A wait for a still screen answers by its limit, whether or not the
-          server sends anything.],
+          server sends anything. It never answers that the screen is still
+          while an update is half read or a full request is outstanding.],
         [On a drop every waiting caller is answered, once, before the session
           state is discarded. What arrived before a bad message still
           counts.],
