@@ -386,6 +386,7 @@ fn late_pixels() -> Nil {
   })
   // Without the pause the check would show nothing.
   assert process.receive(stalled, 0) == Ok(Nil)
+    as "the network never stalled: fewer than three size announcements arrived alone and in one piece"
   waldo.close(desktop)
 }
 
