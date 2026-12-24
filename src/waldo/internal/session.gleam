@@ -180,6 +180,11 @@ type State {
   )
 }
 
+/// A step of the session. A failed one keeps the state it had reached, so that
+/// nothing is answered twice and nothing received is lost.
+type Progress =
+  Result(State, #(State, Error))
+
 type Actor {
   Live(State)
   /// A supervised connection between a drop and the end of the next login,
@@ -344,7 +349,7 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
       resize(state, width, height, within, reply)
     AwaitStill(quiet, within, reply), Live(state) ->
       await_still(state, quiet, within, reply)
-    Look, Live(state) -> settle(look(state), state)
+    Look, Live(state) -> settle(look(state))
     Reconnect, Live(state) -> keep(state)
     Close(reply), Live(state) -> {
       shutdown(state, error.Disconnected("closed by the client"))
@@ -417,14 +422,11 @@ fn keep(state: State) -> actor.Next(Actor, Message) {
   actor.continue(Live(state))
 }
 
-/// Goes on with the new state, or ends the session `state` had.
-fn settle(
-  result: Result(State, Error),
-  state: State,
-) -> actor.Next(Actor, Message) {
-  case result {
+/// Goes on, or ends the session.
+fn settle(progress: Progress) -> actor.Next(Actor, Message) {
+  case progress {
     Ok(state) -> keep(state)
-    Error(error) -> fail(state, error)
+    Error(#(state, error)) -> fail(state, error)
   }
 }
 
@@ -531,15 +533,13 @@ fn from_socket(
 ) -> actor.Next(Actor, Message) {
   case event {
     native.SocketData(data) -> {
-      let state = State(..state, buffer: bit_array.append(state.buffer, data))
-      case advance(state) {
-        Error(error) -> fail(state, error)
-        Ok(state) ->
-          native.activate(state.socket)
-          |> result.map_error(error.Disconnected)
-          |> result.replace(state)
-          |> settle(state)
-      }
+      advance(State(..state, buffer: bit_array.append(state.buffer, data)))
+      |> result.try(fn(state) {
+        native.activate(state.socket)
+        |> result.map_error(disconnected(state, _))
+        |> result.replace(state)
+      })
+      |> settle
     }
     native.SocketClosed ->
       fail(state, error.Disconnected("the server closed the connection"))
@@ -555,7 +555,7 @@ fn take_capture(
 ) -> actor.Next(Actor, Message) {
   let capturing = Capturing(reply:, deadline: native.monotonic_ms() + within)
   let state = State(..state, queued: [capturing, ..state.queued])
-  settle(look(state), state)
+  settle(look(state))
 }
 
 fn resize(
@@ -574,7 +574,7 @@ fn resize(
       let deadline = native.monotonic_ms() + within
       let resizing = Deferred(width:, height:, reply:, deadline:)
       let state = State(..state, resizing:)
-      settle(look(state), state)
+      settle(look(state))
     }
   }
 }
@@ -594,13 +594,19 @@ fn await_still(
       deadline: now + int.max(within, 0),
     )
   let state = State(..state, watchers: [watcher, ..state.watchers])
-  settle(look(state), state)
+  settle(look(state))
 }
 
 // --- Writing ---------------------------------------------------------------
 
-fn transmit(state: State, bytes: BitArray) -> Result(Nil, Error) {
-  native.send(state.socket, bytes) |> result.map_error(error.Disconnected)
+fn transmit(state: State, bytes: BitArray) -> Progress {
+  native.send(state.socket, bytes)
+  |> result.map_error(disconnected(state, _))
+  |> result.replace(state)
+}
+
+fn disconnected(state: State, reason: String) -> #(State, Error) {
+  #(state, error.Disconnected(reason))
 }
 
 fn write(
@@ -609,8 +615,11 @@ fn write(
   reply: Subject(Result(Nil, Error)),
 ) -> actor.Next(Actor, Message) {
   let sent = transmit(state, bytes)
-  process.send(reply, sent)
-  settle(result.replace(sent, state), state)
+  process.send(reply, case sent {
+    Ok(_) -> Ok(Nil)
+    Error(#(_, error)) -> Error(error)
+  })
+  settle(sent)
 }
 
 fn encode_steps(state: State, steps: List(Step)) -> #(State, BitArray) {
@@ -661,7 +670,7 @@ fn update_request(state: State, incremental incremental: Bool) -> BitArray {
 /// Answers what is due and asks for what is awaited, after every event that can
 /// change either. Nothing else sends an update request or a resize, and both go
 /// out only between updates: the rest of an update that has begun is older.
-fn look(state: State) -> Result(State, Error) {
+fn look(state: State) -> Progress {
   let now = native.monotonic_ms()
   let state = answer_watchers(state, now)
   case state.phase, state.buffer {
@@ -722,7 +731,7 @@ fn serve(state: State, captures: List(Capturing)) -> Nil {
   list.each(captures, fn(one) { process.send(one.reply, Ok(capture)) })
 }
 
-fn ask_to_resize(state: State, now: Int) -> Result(State, Error) {
+fn ask_to_resize(state: State, now: Int) -> Progress {
   case state.resizing, state.request, state.screens {
     // Its caller has gone.
     Deferred(deadline:, ..), _, _ if deadline <= now ->
@@ -736,14 +745,14 @@ fn ask_to_resize(state: State, now: Int) -> Result(State, Error) {
         [first, ..] -> [wire.Screen(..first, x: 0, y: 0, w: width, h: height)]
         [] -> [wire.Screen(id: 0, x: 0, y: 0, w: width, h: height, flags: 0)]
       }
-      transmit(state, wire.set_desktop_size(width, height, screens))
-      |> result.replace(State(..state, resizing: Requested(reply:, deadline:)))
+      State(..state, resizing: Requested(reply:, deadline:))
+      |> transmit(wire.set_desktop_size(width, height, screens))
     }
     _, _, _ -> Ok(state)
   }
 }
 
-fn ask_for_captures(state: State, now: Int) -> Result(State, Error) {
+fn ask_for_captures(state: State, now: Int) -> Progress {
   let resizing = case state.resizing {
     Requested(deadline:, ..) -> deadline > now
     Deferred(..) | NotResizing -> False
@@ -752,10 +761,8 @@ fn ask_for_captures(state: State, now: Int) -> Result(State, Error) {
     [_, ..] as captures, None, False -> {
       let request = Some(Request(captures, sent: now, stage: Unread))
       let framebuffer = framebuffer.expect_all(state.framebuffer)
-      transmit(state, update_request(state, incremental: False))
-      |> result.replace(
-        State(..state, request:, framebuffer:, queued: [], asked: True),
-      )
+      State(..state, request:, framebuffer:, queued: [], asked: True)
+      |> transmit(update_request(state, incremental: False))
     }
     _, _, _ -> Ok(state)
   }
@@ -764,13 +771,13 @@ fn ask_for_captures(state: State, now: Int) -> Result(State, Error) {
 /// Keeps one request outstanding while anyone waits. TigerVNC sends the pixels
 /// of a full request only for the next request, a server may paint the screen in
 /// parts, and x11vnc answers a resize only inside an update.
-fn ask_for_changes(state: State, now: Int) -> Result(State, Error) {
+fn ask_for_changes(state: State, now: Int) -> Progress {
   let awaited =
     state.watchers != [] || list.any(deadlines(state), fn(at) { at > now })
   case awaited && !state.asked {
     True ->
-      transmit(state, update_request(state, incremental: True))
-      |> result.replace(State(..state, asked: True))
+      State(..state, asked: True)
+      |> transmit(update_request(state, incremental: True))
     False -> Ok(state)
   }
 }
@@ -834,12 +841,12 @@ fn still_since(state: State, watcher: Watcher) -> Int {
 // --- Reading ---------------------------------------------------------------
 
 /// Consumes every complete message in the buffer.
-fn advance(state: State) -> Result(State, Error) {
+fn advance(state: State) -> Progress {
   case state.phase {
     Idle ->
       case wire.server_message(state.buffer) {
         NeedMore -> Ok(state)
-        Invalid(reason) -> Error(error.ProtocolViolation(reason))
+        Invalid(reason) -> Error(#(state, error.ProtocolViolation(reason)))
         Parsed(message, rest) -> {
           let state = State(..state, buffer: rest)
           case message {
@@ -861,10 +868,10 @@ fn advance(state: State) -> Result(State, Error) {
     InUpdate(remaining) ->
       case wire.rectangle_header(state.buffer) {
         NeedMore -> Ok(state)
-        Invalid(reason) -> Error(error.ProtocolViolation(reason))
+        Invalid(reason) -> Error(#(state, error.ProtocolViolation(reason)))
         Parsed(header, body) ->
           case rectangle(state, header, body) {
-            Error(error) -> Error(error)
+            Error(error) -> Error(#(state, error))
             Ok(None) -> Ok(state)
             Ok(Some(#(state, rest, done))) -> {
               let state = case header.encoding >= 0 {

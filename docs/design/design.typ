@@ -283,8 +283,9 @@
           resize whose caller has timed out is not sent.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
-        [On a drop every waiting caller is answered before the session state
-          is discarded.],
+        [On a drop every waiting caller is answered, once, before the session
+          state is discarded. What arrived before a bad message still
+          counts.],
         [A subscriber is forgotten when its process exits; a process that
           takes over its name must subscribe again.],
         [A supervised connection never stops on a drop or a failed login; it
