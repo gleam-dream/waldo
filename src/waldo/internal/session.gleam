@@ -23,11 +23,11 @@ import waldo/internal/protocol/framebuffer.{type Framebuffer}
 import waldo/internal/protocol/wire.{type Parse, Invalid, NeedMore, Parsed}
 import waldo/key
 
+/// Deadlines are the callers' own, in monotonic milliseconds.
 pub type Message {
   FromSocket(native.SocketEvent)
   ProcessDown(process.Down)
-  /// The caller waits `within` ms for its answer, as with `Resize`.
-  TakeCapture(within: Int, reply: Subject(Result(Capture, Error)))
+  TakeCapture(deadline: Int, reply: Subject(Result(Capture, Error)))
   Perform(steps: List(Step), reply: Subject(Result(Nil, Error)))
   WriteClipboard(text: String, reply: Subject(Result(Nil, Error)))
   ReadClipboard(reply: Subject(Result(Option(String), Error)))
@@ -35,15 +35,15 @@ pub type Message {
   Resize(
     width: Int,
     height: Int,
-    within: Int,
+    deadline: Int,
     reply: Subject(Result(Nil, Error)),
   )
   Subscribe(subscriber: Subject(Event), reply: Subject(Result(Nil, Error)))
   Unsubscribe(subscriber: Subject(Event))
   Close(reply: Subject(Result(Nil, Error)))
   /// Answer `True` once no update with pixels has arrived for `quiet` ms,
-  /// or `False` after `within` ms.
-  AwaitStill(quiet: Int, within: Int, reply: Subject(Result(Bool, Error)))
+  /// or `False` at the deadline.
+  AwaitStill(quiet: Int, deadline: Int, reply: Subject(Result(Bool, Error)))
   /// The time of something awaited has come: see `look`.
   Look
   /// Try to connect again after a supervised connection dropped.
@@ -326,8 +326,10 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
     ProcessDown(process.PortDown(..)), _ -> actor.continue(actor)
 
     FromSocket(event), Live(state) -> from_socket(state, event)
-    TakeCapture(within, reply), Live(state) ->
-      take_capture(state, within, reply)
+    TakeCapture(deadline, reply), Live(state) -> {
+      let queued = [Capturing(reply:, deadline:), ..state.queued]
+      settle(look(State(..state, queued:)))
+    }
     Perform(steps, reply), Live(state) -> {
       let #(state, bytes) = encode_steps(state, steps)
       write(state, bytes, reply)
@@ -345,10 +347,14 @@ fn handle(actor: Actor, message: Message) -> actor.Next(Actor, Message) {
       )
       keep(state)
     }
-    Resize(width, height, within, reply), Live(state) ->
-      resize(state, width, height, within, reply)
-    AwaitStill(quiet, within, reply), Live(state) ->
-      await_still(state, quiet, within, reply)
+    Resize(width, height, deadline, reply), Live(state) ->
+      resize(state, width, height, deadline, reply)
+    AwaitStill(quiet, deadline, reply), Live(state) -> {
+      let quiet = int.max(quiet, 0)
+      let started = native.monotonic_ms()
+      let watcher = Watcher(reply:, quiet:, started:, deadline:)
+      settle(look(State(..state, watchers: [watcher, ..state.watchers])))
+    }
     Look, Live(state) -> settle(look(state))
     Reconnect, Live(state) -> keep(state)
     Close(reply), Live(state) -> {
@@ -548,21 +554,11 @@ fn from_socket(
   }
 }
 
-fn take_capture(
-  state: State,
-  within: Int,
-  reply: Subject(Result(Capture, Error)),
-) -> actor.Next(Actor, Message) {
-  let capturing = Capturing(reply:, deadline: native.monotonic_ms() + within)
-  let state = State(..state, queued: [capturing, ..state.queued])
-  settle(look(state))
-}
-
 fn resize(
   state: State,
   width: Int,
   height: Int,
-  within: Int,
+  deadline: Int,
   reply: Subject(Result(Nil, Error)),
 ) -> actor.Next(Actor, Message) {
   case state.resizing {
@@ -571,30 +567,11 @@ fn resize(
       keep(state)
     }
     NotResizing -> {
-      let deadline = native.monotonic_ms() + within
       let resizing = Deferred(width:, height:, reply:, deadline:)
       let state = State(..state, resizing:)
       settle(look(state))
     }
   }
-}
-
-fn await_still(
-  state: State,
-  quiet: Int,
-  within: Int,
-  reply: Subject(Result(Bool, Error)),
-) -> actor.Next(Actor, Message) {
-  let now = native.monotonic_ms()
-  let watcher =
-    Watcher(
-      reply:,
-      quiet: int.max(quiet, 0),
-      started: now,
-      deadline: now + int.max(within, 0),
-    )
-  let state = State(..state, watchers: [watcher, ..state.watchers])
-  settle(look(state))
 }
 
 // --- Writing ---------------------------------------------------------------

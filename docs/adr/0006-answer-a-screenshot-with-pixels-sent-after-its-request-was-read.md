@@ -13,6 +13,7 @@
 - While anyone waits, one update request is outstanding, and none is sent once nobody does. TigerVNC 1.12 sends the marker at once and the pixels only for the next request; x11vnc sends both for the same one.
 - A resize and a full request do not overlap, because the server announces a size for both. A resize called during a screenshot is sent once the screenshot is over, and not at all if its caller has timed out by then. A screenshot called during a resize is asked for once the resize is answered or its caller has timed out.
 - A size change during a screenshot makes the whole new screen owed.
+- The caller makes its deadline, so the time that a call waits for the connection to read it counts. The caller and the connection must therefore run on the same Erlang node.
 - A screen of size 0x0 has nothing to paint, so a screenshot of it is an empty image.
 - What is still to be painted is kept as spans per row in the framebuffer, next to the rows themselves, so its cost follows that of writing the pixels.
 - Known limits:

@@ -280,7 +280,8 @@
           sends its own full request.],
         [A resize waits for the full request that is outstanding. A capture
           waits for the resize, at most for the resize's own timeout. A
-          resize whose caller has timed out is not sent.],
+          resize whose caller has timed out is not sent. The caller makes the
+          deadline, so the time before the connection reads the call counts.],
         [A wait for a still screen answers by its limit, whether or not the
           server sends anything.],
         [On a drop every waiting caller is answered, once, before the session

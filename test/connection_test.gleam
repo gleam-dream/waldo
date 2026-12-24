@@ -592,6 +592,36 @@ pub fn a_resize_is_not_sent_after_its_caller_gave_up_test() {
   waldo.close(desktop)
 }
 
+/// The time a call waits for a busy connection to read it counts too.
+pub fn nothing_is_sent_for_a_call_read_after_its_time_test() {
+  let sends_nothing = fn(call) {
+    let quiet = process.new_subject()
+    let #(desktop, connection) =
+      supervise_process(
+        scripted.config([
+          list.append(scripted.log_in(), [
+            Send(resizable_screen()),
+            Receive(wire.pointer_event(0, 1, 1)),
+            Receive(wire.pointer_event(0, 2, 2)),
+            Tell(quiet),
+          ]),
+        ]),
+      )
+    let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+    suspend(connection)
+    assert call(waldo.with_timeout(desktop, 100)) == Error(error.Timeout)
+    resume(connection)
+    let assert Ok(Nil) = waldo.move(desktop, 2, 2)
+    assert process.receive(quiet, 5000) == Ok(Nil)
+    waldo.close(desktop)
+  }
+  sends_nothing(waldo.resize(_, 8, 2))
+  sends_nothing(fn(desktop) { waldo.screenshot(desktop) |> result.replace(Nil) })
+  sends_nothing(fn(desktop) {
+    waldo.wait_until_still(desktop, 1, 1) |> result.replace(Nil)
+  })
+}
+
 /// The server answers the resize, repaints for it and only then reads what
 /// the client did next.
 pub fn a_screenshot_after_a_resize_shows_later_input_test() {

@@ -42,7 +42,8 @@ import waldo/key.{type Key}
 
 /// A connection to one remote desktop. Every operation on it waits at most
 /// 10 seconds, or the timeout set by `with_timeout`; `wait_until_still` waits
-/// at most its own limit plus that.
+/// at most its own limit plus that. Use it on the Erlang node where the
+/// connection runs: the two compare times.
 pub opaque type Desktop {
   Desktop(subject: Subject(session.Message), timeout: Int)
 }
@@ -164,7 +165,7 @@ pub fn info(desktop: Desktop) -> Result(Info, Error) {
 /// can cause an old picture, and once more on the next screenshot. A longer
 /// timeout makes this less likely. A screen of size 0x0 gives an empty image.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
-  call(desktop, session.TakeCapture(desktop.timeout, _))
+  call(desktop, session.TakeCapture(deadline(desktop.timeout), _))
   |> result.map(fn(capture) {
     Image(capture.width, capture.height, native.rgbx_to_rgba(capture.pixels))
   })
@@ -194,7 +195,7 @@ pub fn wait_until_still(
 ) -> Result(Stillness, Error) {
   call(
     Desktop(..desktop, timeout: desktop.timeout + int.max(within, 0)),
-    fn(reply) { session.AwaitStill(quiet:, within:, reply:) },
+    session.AwaitStill(quiet, deadline(int.max(within, 0)), _),
   )
   |> result.map(fn(still) {
     case still {
@@ -374,7 +375,7 @@ pub fn clipboard(desktop: Desktop) -> Result(Option(String), Error) {
 /// ExtendedDesktopSize extension answer `NotSupported`. A resize called while a
 /// screenshot is being taken is sent after it, unless the timeout has passed.
 pub fn resize(desktop: Desktop, width: Int, height: Int) -> Result(Nil, Error) {
-  call(desktop, session.Resize(width, height, desktop.timeout, _))
+  call(desktop, session.Resize(width, height, deadline(desktop.timeout), _))
 }
 
 // --- Events ----------------------------------------------------------------
@@ -397,6 +398,12 @@ pub fn unsubscribe(desktop: Desktop, subscriber: Subject(Event)) -> Nil {
 }
 
 // --- Plumbing --------------------------------------------------------------
+
+/// Made by the caller, so that the time a message waits for the connection to
+/// read it counts.
+fn deadline(within: Int) -> Int {
+  native.monotonic_ms() + within
+}
 
 fn perform(desktop: Desktop, steps: List(session.Step)) -> Result(Nil, Error) {
   call(desktop, session.Perform(steps, _))

@@ -26,7 +26,7 @@ Invariants:
 - A full request whose callers have all timed out is given up once the server has read it, so a server that never finishes painting does not hold up later captures.
 - Update requests and resizes go out only between updates, and only while someone waits for them.
 - A capture never waits on a request sent for a still-screen wait: it sends its own full request.
-- A resize waits for the full request that is outstanding. A capture waits for the resize, at most for the resize's own timeout. A resize whose caller has timed out is not sent.
+- A resize waits for the full request that is outstanding. A capture waits for the resize, at most for the resize's own timeout. A resize whose caller has timed out is not sent. The caller makes the deadline, so the time before the connection reads the call counts.
 - A wait for a still screen answers by its limit, whether or not the server sends anything.
 - On a drop every waiting caller is answered, once, before the session state is discarded. What arrived before a bad message still counts.
 - A subscriber is forgotten when its process exits; a process that takes over its name must subscribe again.
