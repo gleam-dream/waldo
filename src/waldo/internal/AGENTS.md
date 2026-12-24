@@ -23,7 +23,7 @@ Invariants:
 - At most one full request is outstanding. Captures that arrive meanwhile are served by the next one, never by the one already sent.
 - Pixels count for a full request only after its marker, and it is answered once they cover the whole screen.
 - When half of the time that a capture had left at the sending of its request has passed without a marker, and the whole screen was painted meanwhile, that picture is the answer. The connection then expects no marker until one arrives again. If the marker was only late, that picture can be old, and the next one too.
-- A full request whose callers have all timed out is given up once the server has read it, so a server that never finishes painting does not hold up later captures.
+- A full request whose callers have all timed out is given up once the server has read it. An unread one stays, and later captures and resizes wait behind it until its marker or the whole screen arrives, or the connection ends.
 - Update requests and resizes go out only between updates, and only while someone waits for them.
 - A capture never waits on a request sent for a still-screen wait: it sends its own full request.
 - A resize waits for the full request that is outstanding. A capture waits for the resize, at most for the resize's own timeout. A resize whose caller has timed out is not sent. The caller makes the deadline, so the time before the connection reads the call counts.

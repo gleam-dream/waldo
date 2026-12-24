@@ -272,8 +272,9 @@
           no marker until one arrives again. If the marker was only late, that
           picture can be old, and the next one too.],
         [A full request whose callers have all timed out is given up once the
-          server has read it, so a server that never finishes painting does
-          not hold up later captures.],
+          server has read it. An unread one stays, and later captures and
+          resizes wait behind it until its marker or the whole screen arrives,
+          or the connection ends.],
         [Update requests and resizes go out only between updates, and only
           while someone waits for them.],
         [A capture never waits on a request sent for a still-screen wait: it
