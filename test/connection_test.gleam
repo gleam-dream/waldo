@@ -334,6 +334,34 @@ pub fn a_screenshot_that_waited_its_turn_waits_for_the_marker_test() {
   waldo.close(desktop)
 }
 
+/// Two callers share a request that gets no marker.
+pub fn a_guess_comes_in_time_for_the_first_deadline_test() {
+  let asked = process.new_subject()
+  let desktop =
+    resizable([
+      Await(scripted.full_request),
+      Tell(asked),
+      Await(wire.pointer_event(0, 1, 1)),
+      marker(),
+      paint(scripted.square(4, old)),
+      Await(scripted.full_request),
+      paint(scripted.square(4, new)),
+    ])
+  let first = scripted.in_background(fn() { screen_colour(desktop) })
+  let assert Ok(Nil) = process.receive(asked, 5000)
+  let patient = scripted.in_background(fn() { screen_colour(desktop) })
+  let hasty =
+    scripted.in_background(fn() {
+      waldo.screenshot(waldo.with_timeout(desktop, 1000)) |> result.is_ok
+    })
+  process.sleep(100)
+  let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+  assert process.receive(first, 5000) == Ok(<<255, 0, 0>>)
+  assert process.receive(hasty, 5000) == Ok(True)
+  assert process.receive(patient, 5000) == Ok(<<0, 255, 0>>)
+  waldo.close(desktop)
+}
+
 /// The marker of a request that was answered by a guess comes late, and an older
 /// picture comes before the next one's.
 pub fn a_late_marker_between_screenshots_is_believed_test() {
