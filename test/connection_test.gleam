@@ -698,6 +698,50 @@ pub fn a_screen_without_area_holds_nothing_up_test() {
   waldo.close(desktop)
 }
 
+/// Neither the screenshot that was asked for nor the one behind it.
+pub fn a_caller_that_gave_up_gets_no_late_answer_test() {
+  let config =
+    scripted.config([
+      list.append(first_screen(), [
+        Await(scripted.full_request),
+        Await(wire.pointer_event(0, 1, 1)),
+        Drop,
+      ]),
+    ])
+  let leftover =
+    scripted.in_background(fn() {
+      let assert Ok(desktop) = waldo.connect(config)
+      let hasty = waldo.with_timeout(desktop, 100)
+      assert waldo.screenshot(hasty) == Error(error.Timeout)
+      assert waldo.screenshot(hasty) == Error(error.Timeout)
+      process.sleep(50)
+      let assert Ok(Nil) = waldo.move(desktop, 1, 1)
+      process.new_selector()
+      |> process.select_other(fn(message) { message })
+      |> process.selector_receive(500)
+    })
+  assert process.receive(leftover, 5000) == Ok(Error(Nil))
+}
+
+pub fn a_resize_that_was_not_sent_refuses_no_other_test() {
+  let sent = process.new_subject()
+  let desktop =
+    resizable([
+      Await(scripted.full_request),
+      // The rest of this update does not come.
+      Send(<<0, 0, 1:16>>),
+      Tell(sent),
+      Closed,
+    ])
+  let _ = scripted.in_background(fn() { waldo.screenshot(desktop) })
+  let assert Ok(Nil) = process.receive(sent, 5000)
+  let hasty = waldo.with_timeout(desktop, 100)
+  assert waldo.resize(hasty, 8, 2) == Error(error.Timeout)
+  process.sleep(50)
+  assert waldo.resize(hasty, 8, 2) == Error(error.Timeout)
+  waldo.close(desktop)
+}
+
 /// The server answers the resize, repaints for it and only then reads what
 /// the client did next.
 pub fn a_screenshot_after_a_resize_shows_later_input_test() {

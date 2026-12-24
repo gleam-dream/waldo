@@ -98,9 +98,9 @@ type Phase {
 
 /// An outstanding full request. At most one is, so that what the server says
 /// about a full request is about this one, except after a guess. The first one
-/// has no captures.
+/// has no captures. From `guess_at` on, it no longer waits for a marker.
 type Request {
-  Request(captures: List(Capturing), sent: Int, stage: Stage)
+  Request(captures: List(Capturing), guess_at: Int, stage: Stage)
 }
 
 /// One caller waiting for a capture until `deadline`.
@@ -253,20 +253,15 @@ fn initialise(
 
 /// Takes over a session just logged in and asks for the first full update.
 fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
-  let framebuffer =
-    framebuffer.new(session.width, session.height) |> framebuffer.expect_all
-  let request = case framebuffer.is_painted(framebuffer) {
-    // A screen without area: the server may have nothing to answer.
-    True -> None
-    False -> Some(Request([], native.monotonic_ms(), Unread))
-  }
+  let now = native.monotonic_ms()
   let state =
     State(
       shared:,
       socket: session.socket,
       buffer: <<>>,
       phase: Idle,
-      framebuffer:,
+      framebuffer: framebuffer.new(session.width, session.height)
+        |> framebuffer.expect_all,
       name: session.name,
       zrle: native.inflate_open(),
       zlib: native.inflate_open(),
@@ -275,9 +270,11 @@ fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
       y: 0,
       screens: None,
       marks: False,
-      request:,
+      // Over at once when the screen has no area: the server may have nothing
+      // to answer.
+      request: Some(Request(captures: [], guess_at: now, stage: Unread)),
       asked: True,
-      last_paint: native.monotonic_ms(),
+      last_paint: now,
       watchers: [],
       timer: None,
       queued: [],
@@ -657,16 +654,32 @@ fn update_request(state: State, incremental incremental: Bool) -> BitArray {
 /// the rest of an update that has begun is older.
 fn look(state: State) -> Progress {
   let now = native.monotonic_ms()
-  let state = state |> answer_captures(now) |> answer_watchers(now)
+  let state =
+    state |> drop_expired(now) |> answer_captures(now) |> answer_watchers(now)
   case state.phase, state.buffer {
     // The first bytes of an update (message type 0) may be all there is of it.
     InUpdate(_), _ | Idle, <<0, _:bits>> -> Ok(state)
     Idle, _ ->
-      ask_to_resize(state, now)
+      ask_to_resize(state)
       |> result.try(ask_for_captures(_, now))
       |> result.try(ask_for_changes(_, now))
   }
   |> result.map(look_again(_, now))
+}
+
+/// Forgets the callers that have gone. A resize already sent stays, because its
+/// answer is still to come.
+fn drop_expired(state: State, now: Int) -> State {
+  let in_time = list.filter(_, fn(one: Capturing) { one.deadline > now })
+  let request =
+    option.map(state.request, fn(request) {
+      Request(..request, captures: in_time(request.captures))
+    })
+  let resizing = case state.resizing {
+    Deferred(deadline:, ..) if deadline <= now -> NotResizing
+    resizing -> resizing
+  }
+  State(..state, request:, queued: in_time(state.queued), resizing:)
 }
 
 /// Ends the outstanding request once the whole screen has been painted since
@@ -676,32 +689,19 @@ fn look(state: State) -> Progress {
 fn answer_captures(state: State, now: Int) -> State {
   case state.phase, state.request {
     InUpdate(_), _ | Idle, None -> state
-    Idle, Some(request) -> {
+    Idle, Some(Request(captures:, guess_at:, stage:)) -> {
       let painted = framebuffer.is_painted(state.framebuffer)
-      let read = request.stage == Read
-      let unmarked =
-        painted && list.any(guess_times(request), fn(at) { at <= now })
-      let waiting = in_time(request.captures, now)
-      case read || unmarked, waiting, painted {
-        False, _, _ | True, [_, ..], False -> state
-        True, _, _ -> {
-          serve(state, waiting)
-          State(..state, request: None, marks: state.marks && read)
-        }
+      let over = case painted, stage {
+        True, Read -> True
+        True, _ -> guess_at <= now
+        False, Read -> captures == []
+        False, _ -> False
       }
+      use <- bool.guard(!over, state)
+      serve(state, captures)
+      State(..state, request: None, marks: state.marks && stage == Read)
     }
   }
-}
-
-/// When each caller stops waiting for a marker: halfway between the sending of
-/// the request and its deadline. The time before the request does not count, or
-/// a caller that had waited for its turn would not wait for the marker at all.
-fn guess_times(request: Request) -> List(Int) {
-  list.map(request.captures, fn(one) { { request.sent + one.deadline } / 2 })
-}
-
-fn in_time(captures: List(Capturing), now: Int) -> List(Capturing) {
-  list.filter(captures, fn(one) { one.deadline > now })
 }
 
 fn serve(state: State, captures: List(Capturing)) -> Nil {
@@ -715,11 +715,8 @@ fn serve(state: State, captures: List(Capturing)) -> Nil {
   list.each(captures, fn(one) { process.send(one.reply, Ok(capture)) })
 }
 
-fn ask_to_resize(state: State, now: Int) -> Progress {
+fn ask_to_resize(state: State) -> Progress {
   case state.resizing, state.request, state.screens {
-    // Its caller has gone.
-    Deferred(deadline:, ..), _, _ if deadline <= now ->
-      Ok(State(..state, resizing: NotResizing))
     Deferred(reply:, ..), None, None -> {
       process.send(reply, Error(error.NotSupported("desktop resizing")))
       Ok(State(..state, resizing: NotResizing))
@@ -741,9 +738,16 @@ fn ask_for_captures(state: State, now: Int) -> Progress {
     Requested(deadline:, ..) -> deadline > now
     Deferred(..) | NotResizing -> False
   }
-  case in_time(state.queued, now), state.request, resizing {
-    [_, ..] as captures, None, False -> {
-      let request = Some(Request(captures, sent: now, stage: Unread))
+  case state.queued, state.request, resizing {
+    [first, ..] as captures, None, False -> {
+      // Halfway to the first deadline. The time that a caller waited for its
+      // turn does not count: it says nothing about the marker.
+      let earliest =
+        list.fold(captures, first.deadline, fn(at, one) {
+          int.min(at, one.deadline)
+        })
+      let guess_at = { now + earliest } / 2
+      let request = Some(Request(captures:, guess_at:, stage: Unread))
       let framebuffer = framebuffer.expect_all(state.framebuffer)
       State(..state, request:, framebuffer:, queued: [], asked: True)
       |> transmit(update_request(state, incremental: False))
@@ -791,7 +795,10 @@ fn look_again(state: State, now: Int) -> State {
       let since = still_since(state, watcher, now)
       int.min(since + watcher.quiet, watcher.deadline)
     })
-    |> list.append(option.map(state.request, guess_times) |> option.unwrap([]))
+    |> list.append(case state.request {
+      Some(request) -> [request.guess_at]
+      None -> []
+    })
     |> list.append(deadlines(state))
     |> list.filter(fn(at) { at > now })
     |> list.reduce(int.min)
@@ -1044,6 +1051,7 @@ fn painted(state: State) -> State {
 /// Captures are answered here and not only by `look`, before a later update
 /// that has already arrived paints over the screen.
 fn finish_update(state: State) -> State {
+  let now = native.monotonic_ms()
   let state = State(..state, phase: Idle, asked: False)
   case state.request {
     Some(Request(stage: Marked, ..) as request) -> {
@@ -1053,7 +1061,8 @@ fn finish_update(state: State) -> State {
     }
     _ -> state
   }
-  |> answer_captures(native.monotonic_ms())
+  |> drop_expired(now)
+  |> answer_captures(now)
 }
 
 /// Whether a wait is over at `now`: `Some(True)` when the screen has been
