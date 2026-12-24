@@ -41,11 +41,13 @@ import waldo/internal/session.{
 import waldo/key.{type Key}
 
 /// A connection to one remote desktop. Every operation on it waits at most
-/// the configured `timeout`, except `wait_until_still`, which waits at most
-/// its own limit plus that timeout.
+/// 10 seconds, or the timeout set by `with_timeout`; `wait_until_still` waits
+/// at most its own limit plus that.
 pub opaque type Desktop {
   Desktop(subject: Subject(session.Message), timeout: Int)
 }
+
+const default_timeout = 10_000
 
 /// The messages a connection process receives; only needed to name one with
 /// `process.new_name` for `supervised`.
@@ -90,7 +92,7 @@ pub fn connect(config: Config) -> Result(Desktop, Error) {
       // The connection follows its owner through a monitor, not a link, so a
       // dropped connection never kills the caller.
       process.unlink(started.pid)
-      Ok(Desktop(started.data, config.timeout))
+      Ok(Desktop(started.data, default_timeout))
     }
     Error(actor.InitFailed(reason)) ->
       case process.receive(failures, 0) {
@@ -116,7 +118,7 @@ pub fn supervised(
   supervision.worker(fn() {
     session.start(config, Supervised(name))
     |> result.map(fn(started) {
-      actor.Started(..started, data: Desktop(started.data, config.timeout))
+      actor.Started(..started, data: Desktop(started.data, default_timeout))
     })
   })
   |> supervision.restart(supervision.Transient)
@@ -124,13 +126,14 @@ pub fn supervised(
 
 /// The connection registered as `name` by `supervised`. The handle follows
 /// restarts, since it resolves the name on every operation.
-pub fn named(name: Name(Message), timeout: Int) -> Desktop {
-  Desktop(process.named_subject(name), timeout)
+pub fn named(name: Name(Message)) -> Desktop {
+  Desktop(process.named_subject(name), default_timeout)
 }
 
-/// The same connection with another operation timeout, in milliseconds.
+/// The same connection with another operation timeout, in milliseconds; a
+/// negative one counts as 0. Other handles to it keep theirs.
 pub fn with_timeout(desktop: Desktop, timeout: Int) -> Desktop {
-  Desktop(..desktop, timeout:)
+  Desktop(..desktop, timeout: int.max(timeout, 0))
 }
 
 /// Logs out and closes the connection. Closing a closed connection does

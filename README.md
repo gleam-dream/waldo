@@ -51,9 +51,9 @@ pub fn tour(config: Config) -> Result(BitArray, Error) {
 | Desktop   | `resize` (servers with ExtendedDesktopSize), `Resized` and `Renamed` events, `Bell`                  |
 
 Every operation but `close` and `unsubscribe` returns a `Result` with a typed
-`waldo/error.Error`. All wait at most the configured timeout
-(`wait_until_still`: its own limit plus that timeout), and none crashes the
-caller.
+`waldo/error.Error`, and none crashes the caller. Each waits at most 10
+seconds, or the timeout set by `with_timeout` (`wait_until_still`: its own limit
+plus that). `connect` has a limit of its own, `Config.connect_timeout`.
 
 ### Screenshots for a model
 
@@ -149,7 +149,7 @@ pub fn start(
   case started {
     Error(error) -> Error(error)
     Ok(_) -> {
-      let desktop = waldo.named(name, 10_000)
+      let desktop = waldo.named(name)
       let _ = waldo.subscribe(desktop, events)
       Ok(desktop)
     }

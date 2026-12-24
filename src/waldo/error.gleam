@@ -5,8 +5,10 @@ import waldo/key
 pub type Error {
   /// The TCP connection or the TLS upgrade failed.
   ConnectionFailed(reason: String)
-  /// The server did not answer within the configured time. For input this
-  /// says nothing about whether the server applied it.
+  /// The server did not answer in time: within the timeout of the handle, set
+  /// by `waldo.with_timeout`, or, for `waldo.connect`, within
+  /// `Config.connect_timeout`. For input this says nothing about whether the
+  /// server applied it.
   Timeout
   /// The server does not speak RFB 3, or not a VeNCrypt version waldo knows.
   UnsupportedServer(reason: String)

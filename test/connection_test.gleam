@@ -439,7 +439,7 @@ fn supervise_process(config) -> #(waldo.Desktop, process.Pid) {
     |> supervisor.add(waldo.supervised(config, name))
     |> supervisor.start
   let assert Ok(connection) = process.named(name)
-  #(waldo.named(name, 5000), connection)
+  #(waldo.named(name), connection)
 }
 
 pub fn a_connection_between_logins_answers_what_it_can_test() {
