@@ -98,9 +98,10 @@ type Phase {
 
 /// An outstanding full request. At most one is, so that what the server says
 /// about a full request is about this one, except after a guess. The first one
-/// has no captures. From `guess_at` on, it no longer waits for a marker.
+/// has no captures. From `guess_at` on, it no longer waits for a marker: halfway
+/// to the first deadline, counted from when a caller first waited for it.
 type Request {
-  Request(captures: List(Capturing), guess_at: Int, stage: Stage)
+  Request(captures: List(Capturing), guess_at: Option(Int), stage: Stage)
 }
 
 /// One caller waiting for a capture until `deadline`.
@@ -270,9 +271,7 @@ fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
       y: 0,
       screens: None,
       marks: False,
-      // Over at once when the screen has no area: the server may have nothing
-      // to answer.
-      request: Some(Request(captures: [], guess_at: now, stage: Unread)),
+      request: Some(Request(captures: [], guess_at: None, stage: Unread)),
       asked: True,
       last_paint: now,
       watchers: [],
@@ -664,7 +663,24 @@ fn look(state: State) -> Progress {
       |> result.try(ask_for_captures(_, now))
       |> result.try(ask_for_changes(_, now))
   }
-  |> result.map(look_again(_, now))
+  |> result.map(fn(state) { state |> time_guess(now) |> look_again(now) })
+}
+
+/// Sets when to guess, once a caller waits for the request or behind it. The
+/// time that a caller waited for its turn does not count: it says nothing about
+/// the marker.
+fn time_guess(state: State, now: Int) -> State {
+  case state.request {
+    Some(Request(guess_at: None, ..) as request) -> {
+      let guess_at =
+        list.filter(deadlines(state), fn(at) { at > now })
+        |> list.reduce(int.min)
+        |> result.map(fn(first) { { now + first } / 2 })
+        |> option.from_result
+      State(..state, request: Some(Request(..request, guess_at:)))
+    }
+    _ -> state
+  }
 }
 
 /// Forgets the callers that have gone. A resize already sent stays, because its
@@ -691,11 +707,10 @@ fn answer_captures(state: State, now: Int) -> State {
     InUpdate(_), _ | Idle, None -> state
     Idle, Some(Request(captures:, guess_at:, stage:)) -> {
       let painted = framebuffer.is_painted(state.framebuffer)
-      let over = case painted, stage {
-        True, Read -> True
-        True, _ -> guess_at <= now
-        False, Read -> captures == []
-        False, _ -> False
+      let over = case stage, guess_at {
+        Read, _ -> painted || captures == []
+        _, Some(at) -> painted && at <= now
+        _, None -> False
       }
       use <- bool.guard(!over, state)
       serve(state, captures)
@@ -739,15 +754,8 @@ fn ask_for_captures(state: State, now: Int) -> Progress {
     Deferred(..) | NotResizing -> False
   }
   case state.queued, state.request, resizing {
-    [first, ..] as captures, None, False -> {
-      // Halfway to the first deadline. The time that a caller waited for its
-      // turn does not count: it says nothing about the marker.
-      let earliest =
-        list.fold(captures, first.deadline, fn(at, one) {
-          int.min(at, one.deadline)
-        })
-      let guess_at = { now + earliest } / 2
-      let request = Some(Request(captures:, guess_at:, stage: Unread))
+    [_, ..] as captures, None, False -> {
+      let request = Some(Request(captures:, guess_at: None, stage: Unread))
       let framebuffer = framebuffer.expect_all(state.framebuffer)
       State(..state, request:, framebuffer:, queued: [], asked: True)
       |> transmit(update_request(state, incremental: False))
@@ -798,8 +806,8 @@ fn look_again(state: State, now: Int) -> State {
       }
     })
     |> list.append(case state.request {
-      Some(request) -> [request.guess_at]
-      None -> []
+      Some(Request(guess_at: Some(at), ..)) -> [at]
+      _ -> []
     })
     |> list.append(deadlines(state))
     |> list.filter(fn(at) { at > now })

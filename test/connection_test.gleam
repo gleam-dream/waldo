@@ -752,27 +752,51 @@ pub fn a_screen_with_something_to_come_is_not_still_test() {
   Nil
 }
 
+fn log_in_to(width: Int, height: Int) -> List(scripted.Step) {
+  list.append(scripted.version("008"), [
+    Send(<<1, 1>>),
+    Receive(<<1>>),
+    Send(<<0:32>>),
+    Receive(<<1>>),
+    Send(<<width:16, height:16, 32, 24, 0, 1, 255:48, 0, 8, 16, 0:24, 0:32>>),
+  ])
+}
+
 /// The server has nothing to send for such a screen.
 pub fn a_screen_without_area_holds_nothing_up_test() {
   use #(width, height) <- list.each([#(0, 0), #(0, 3), #(3, 0)])
-  let init = <<width:16, height:16, 32, 24, 0, 1, 255:48, 0, 8, 16, 0:24, 0:32>>
+  let connect = fn() {
+    let log_in = log_in_to(width, height)
+    let config = scripted.config([list.append(log_in, [Closed])])
+    let assert Ok(desktop) = waldo.connect(config)
+    waldo.with_timeout(desktop, 500)
+  }
+  let first = connect()
+  let assert Ok(shot) = waldo.screenshot(first)
+  assert #(shot.width, shot.height, shot.pixels) == #(width, height, <<>>)
+  waldo.close(first)
+  let second = connect()
+  assert waldo.resize(second, 8, 2)
+    == Error(error.NotSupported("desktop resizing"))
+  waldo.close(second)
+}
+
+/// The server's size, which shows that it can resize, comes after the call.
+pub fn a_screen_without_area_can_be_resized_test() {
   let config =
     scripted.config([
-      list.append(scripted.version("008"), [
-        Send(<<1, 1>>),
-        Receive(<<1>>),
-        Send(<<0:32>>),
-        Receive(<<1>>),
-        Send(init),
-        Closed,
+      list.append(log_in_to(0, 0), [
+        Await(wire.pointer_event(0, 0, 0)),
+        Send(scripted.update([scripted.desktop_size(0, 0, 0, 0)])),
+        Await(resize_request(8, 2)),
+        Send(scripted.update([scripted.desktop_size(1, 0, 8, 2)])),
       ]),
     ])
   let assert Ok(desktop) = waldo.connect(config)
-  let desktop = waldo.with_timeout(desktop, 500)
-  let assert Ok(shot) = waldo.screenshot(desktop)
-  assert #(shot.width, shot.height, shot.pixels) == #(width, height, <<>>)
-  assert waldo.resize(desktop, 8, 2)
-    == Error(error.NotSupported("desktop resizing"))
+  let resized = scripted.in_background(fn() { waldo.resize(desktop, 8, 2) })
+  process.sleep(100)
+  let assert Ok(Nil) = waldo.move(desktop, 0, 0)
+  assert process.receive(resized, 5000) == Ok(Ok(Nil))
   waldo.close(desktop)
 }
 

@@ -14,12 +14,14 @@
 - A resize and a full request do not overlap, because the server announces a size for both. A resize called during a screenshot is sent once the screenshot is over, and not at all if its caller has timed out by then. A screenshot called during a resize is asked for once the resize is answered or its caller has timed out.
 - A size change during a screenshot makes the whole new screen owed.
 - The caller makes its deadline, so the time that a call waits for the connection to read it counts. The caller and the connection must therefore run on the same Erlang node.
-- A screen whose width or height is 0 has nothing to paint, so a screenshot of it is an empty image. The connection does not wait for the answer to its first request there, because a server may have nothing to send. A resize called before such a server has announced its size is answered `NotSupported`.
+- A screen whose width or height is 0 has nothing to paint, so a screenshot of it is an empty image. A server may have nothing to send there. The first request is then over when half of the time of the first caller behind it has passed, and a resize is answered `NotSupported`.
 - What is still to be painted is kept as spans per row in the framebuffer, next to the rows themselves, so its cost follows that of writing the pixels.
 - Known limits:
   - A size announcement that the server sends on its own, such as for another client's resize, passes for the marker if it arrives between a full request and that request's marker.
   - A server that announces its size only when it changes makes the next screenshot after each change take half of its time, as with UltraVNC's first one.
   - This also affects a server that follows the rule: a marker that takes longer than half of the caller's remaining time is not waited for if the whole screen was painted meanwhile. That screenshot can miss the latest input, and so can the next one, because the late marker can pass for its marker.
+  - Callers of one request share the guess, and the first deadline sets its time. A patient caller next to an impatient one can get the guessed picture.
+  - A server that always sends its marker after the pixels gives every screenshot a `Timeout`, unless it paints the whole screen again in time. No such server is known.
   - A server that sends neither a marker nor the whole screen for a full request holds up the later screenshots and resizes until the connection ends. Before this decision, a server that painted only parts got a picture returned there.
 - Not checked against real servers: neatvnc and UltraVNC. Both rules above come from their source and are tested with scripts.
 - Not taken: the Fence extension (pseudo-encoding -312) orders answers too, but x11vnc does not support it.
