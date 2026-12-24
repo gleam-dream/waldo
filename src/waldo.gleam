@@ -153,8 +153,18 @@ pub fn info(desktop: Desktop) -> Result(Info, Error) {
 
 /// A full picture of the screen as it is after every input sent before this
 /// call. Each screenshot asks the server for the whole screen.
+///
+/// The server shows with its desktop size which pixels answer that. Without the
+/// ExtendedDesktopSize extension it does not, and a screenshot can then miss the
+/// latest input. The same holds for UltraVNC, which sends the size only once per
+/// connection: the first screenshot there takes half of the timeout, and the
+/// later ones are quick.
+///
+/// With any server, a size that takes longer than half of the timeout to arrive
+/// can cause an old picture, and once more on the next screenshot. A longer
+/// timeout makes this less likely. A screen of size 0x0 gives an empty image.
 pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
-  call(desktop, session.TakeCapture)
+  call(desktop, session.TakeCapture(desktop.timeout, _))
   |> result.map(fn(capture) {
     Image(capture.width, capture.height, native.rgbx_to_rgba(capture.pixels))
   })
@@ -361,9 +371,10 @@ pub fn clipboard(desktop: Desktop) -> Result(Option(String), Error) {
 // --- Desktop size ----------------------------------------------------------
 
 /// Asks the server to change the desktop size. Servers without the
-/// ExtendedDesktopSize extension answer `NotSupported`.
+/// ExtendedDesktopSize extension answer `NotSupported`. A resize called while a
+/// screenshot is being taken is sent after it, unless the timeout has passed.
 pub fn resize(desktop: Desktop, width: Int, height: Int) -> Result(Nil, Error) {
-  call(desktop, session.Resize(width, height, _))
+  call(desktop, session.Resize(width, height, desktop.timeout, _))
 }
 
 // --- Events ----------------------------------------------------------------

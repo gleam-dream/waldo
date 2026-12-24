@@ -13,7 +13,14 @@ import waldo/internal/native
 pub const bytes_per_pixel = 4
 
 pub opaque type Framebuffer {
-  Framebuffer(width: Int, height: Int, rows: Dict(Int, BitArray))
+  Framebuffer(
+    width: Int,
+    height: Int,
+    rows: Dict(Int, BitArray),
+    /// The spans of each row, from a column up to another, that are still to be
+    /// painted. A row without any has no entry.
+    unpainted: Dict(Int, List(#(Int, Int))),
+  )
 }
 
 pub fn new(width: Int, height: Int) -> Framebuffer {
@@ -59,9 +66,55 @@ pub fn put(
             _, _ -> rows
           }
         })
-      Framebuffer(..framebuffer, rows:)
+      let unpainted =
+        int.range(y, last, framebuffer.unpainted, fn(unpainted, row) {
+          case dict.get(unpainted, row) {
+            Error(Nil) -> unpainted
+            Ok(spans) ->
+              case without(spans, x, x + clipped_w) {
+                [] -> dict.delete(unpainted, row)
+                spans -> dict.insert(unpainted, row, spans)
+              }
+          }
+        })
+      Framebuffer(..framebuffer, rows:, unpainted:)
     }
   }
+}
+
+/// What is left of `spans`, which are in order, without the columns `from` up
+/// to `to`.
+fn without(spans: List(#(Int, Int)), from: Int, to: Int) -> List(#(Int, Int)) {
+  case spans {
+    [] -> []
+    [#(start, _), ..] if start >= to -> spans
+    [#(_, end) as span, ..rest] if end <= from -> [
+      span,
+      ..without(rest, from, to)
+    ]
+    [#(start, end), ..rest] -> {
+      let rest = case end > to {
+        True -> [#(to, end), ..rest]
+        False -> without(rest, from, to)
+      }
+      case start < from {
+        True -> [#(start, from), ..rest]
+        False -> rest
+      }
+    }
+  }
+}
+
+/// Counts every pixel as unpainted from now on; the picture stays.
+pub fn expect_all(framebuffer: Framebuffer) -> Framebuffer {
+  let row = [#(0, framebuffer.width)]
+  let unpainted = dict.map_values(framebuffer.rows, fn(_, _) { row })
+  Framebuffer(..framebuffer, unpainted:)
+}
+
+/// Whether every pixel has been painted since `expect_all` or `resize`.
+pub fn is_painted(framebuffer: Framebuffer) -> Bool {
+  dict.is_empty(framebuffer.unpainted)
 }
 
 /// Copies the `w` by `h` area at `source_x`, `source_y` to `x`, `y`.
@@ -111,7 +164,8 @@ pub fn pixels(framebuffer: Framebuffer) -> BitArray {
   region(framebuffer, 0, 0, framebuffer.width, framebuffer.height)
 }
 
-/// Keeps the overlapping area and clears the rest.
+/// Keeps the overlapping area and clears the rest. All of it counts as
+/// unpainted.
 pub fn resize(
   framebuffer: Framebuffer,
   width: Int,
@@ -120,7 +174,7 @@ pub fn resize(
   let keep_w = int.min(width, framebuffer.width)
   let keep_h = int.min(height, framebuffer.height)
   let kept = region(framebuffer, 0, 0, keep_w, keep_h)
-  new(width, height) |> put(0, 0, keep_w, keep_h, kept)
+  new(width, height) |> put(0, 0, keep_w, keep_h, kept) |> expect_all
 }
 
 fn splice(line: BitArray, x: Int, w: Int, segment: BitArray) -> BitArray {
@@ -143,7 +197,7 @@ pub fn filled(width: Int, height: Int, pixel: BitArray) -> Framebuffer {
   let line = native.repeat(pixel, width)
   let rows =
     int.range(0, height, dict.new(), fn(rows, y) { dict.insert(rows, y, line) })
-  Framebuffer(width:, height:, rows:)
+  Framebuffer(width:, height:, rows:, unpainted: dict.new())
 }
 
 /// Paints the `w` by `h` area at `x`, `y` with one colour.

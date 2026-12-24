@@ -11,7 +11,7 @@
 ## Validation
 
 - `sh dev/test`: build without warnings, `gleam test` (codecs, keys, security choice, images), then build and test `examples/usage`. CI runs it, with `nix flake check`, the design gate and the README snippet check.
-- `sh dev/live`: builds `test/server` (TigerVNC and x11vnc on Debian), starts six containers on ports 15900 to 15905 and runs `gleam run -m live` against them, then runs the usage examples there: None, VNC password, anonymous TLS and X.509 logins, input observed with `xdotool`, clipboard both ways with `xclip`, resize, bell, drops, owner exit and supervised reconnect. Needs Docker; CI runs it as the `Live servers` job.
+- `sh dev/live`: builds `test/server` (TigerVNC and x11vnc on Debian), starts six containers on ports 15900 to 15905 and runs `gleam run -m live` against them, then runs the usage examples there: None, VNC password, anonymous TLS and X.509 logins, input observed with `xdotool`, clipboard both ways with `xclip`, resize, screenshots over a slow network, bell, drops, owner exit and supervised reconnect. Needs Docker; CI runs it as the `Live servers` job.
 
 ## Constraints
 

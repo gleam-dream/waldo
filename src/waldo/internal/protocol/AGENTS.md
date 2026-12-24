@@ -16,6 +16,7 @@ Invariants:
 
 - A parser consumes nothing until its whole item is present.
 - A rectangle outside the framebuffer is clipped, never grown into.
+- The framebuffer knows which pixels have not been painted since it was last asked to expect all of them.
 - A ZRLE run past its tile, a ZRLE index outside the palette and a copy from outside the screen end the connection. An RRE or Hextile subrectangle is cut at the edge of its rectangle or tile.
 
 Side effects: None
