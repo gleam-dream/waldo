@@ -674,6 +674,29 @@ pub fn a_screen_with_something_to_come_is_not_still_test() {
   Nil
 }
 
+/// The server has nothing to send for such a screen.
+pub fn a_screen_without_area_holds_nothing_up_test() {
+  let init = <<0:32, 32, 24, 0, 1, 255:48, 0, 8, 16, 0:24, 0:32>>
+  let config =
+    scripted.config([
+      list.append(scripted.version("008"), [
+        Send(<<1, 1>>),
+        Receive(<<1>>),
+        Send(<<0:32>>),
+        Receive(<<1>>),
+        Send(init),
+        Closed,
+      ]),
+    ])
+  let assert Ok(desktop) = waldo.connect(config)
+  let desktop = waldo.with_timeout(desktop, 500)
+  let assert Ok(shot) = waldo.screenshot(desktop)
+  assert shot.width == 0 && shot.height == 0 && shot.pixels == <<>>
+  assert waldo.resize(desktop, 8, 2)
+    == Error(error.NotSupported("desktop resizing"))
+  waldo.close(desktop)
+}
+
 /// The server answers the resize, repaints for it and only then reads what
 /// the client did next.
 pub fn a_screenshot_after_a_resize_shows_later_input_test() {

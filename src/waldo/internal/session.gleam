@@ -253,14 +253,20 @@ fn initialise(
 
 /// Takes over a session just logged in and asks for the first full update.
 fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
+  let framebuffer =
+    framebuffer.new(session.width, session.height) |> framebuffer.expect_all
+  let request = case framebuffer.is_painted(framebuffer) {
+    // A screen without area: the server may have nothing to answer.
+    True -> None
+    False -> Some(Request([], native.monotonic_ms(), Unread))
+  }
   let state =
     State(
       shared:,
       socket: session.socket,
       buffer: <<>>,
       phase: Idle,
-      framebuffer: framebuffer.new(session.width, session.height)
-        |> framebuffer.expect_all,
+      framebuffer:,
       name: session.name,
       zrle: native.inflate_open(),
       zlib: native.inflate_open(),
@@ -269,7 +275,7 @@ fn open(shared: Shared, session: handshake.Session) -> Result(State, Error) {
       y: 0,
       screens: None,
       marks: False,
-      request: Some(Request([], native.monotonic_ms(), Unread)),
+      request:,
       asked: True,
       last_paint: native.monotonic_ms(),
       watchers: [],
