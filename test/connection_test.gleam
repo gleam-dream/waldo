@@ -647,6 +647,30 @@ pub fn nothing_is_sent_for_a_call_read_after_its_time_test() {
   })
 }
 
+/// A server that has not been asked says nothing, so the time before the
+/// connection reads the call shows nothing.
+pub fn a_wait_counts_from_when_the_server_is_asked_test() {
+  let #(desktop, connection) =
+    supervise_process(
+      scripted.config([
+        list.append(scripted.log_in(), [
+          Send(resizable_screen()),
+          Await(scripted.incremental_request),
+          paint(scripted.square(4, new)),
+        ]),
+      ]),
+    )
+  assert waldo.wait_until_still(desktop, 0, 1000) == Ok(waldo.Still)
+  suspend(connection)
+  let still =
+    scripted.in_background(fn() { waldo.wait_until_still(desktop, 300, 5000) })
+  process.sleep(500)
+  resume(connection)
+  assert process.receive(still, 200) == Error(Nil)
+  assert process.receive(still, 5000) == Ok(Ok(waldo.Still))
+  waldo.close(desktop)
+}
+
 /// An update without pixels and a change that arrived together, read once the
 /// quiet period has passed.
 pub fn a_change_that_has_arrived_is_not_still_test() {

@@ -65,7 +65,8 @@ pub type Stillness {
   Still
   /// The screen was still changing when the limit passed, as a clock with
   /// seconds or a video keeps it; take the screenshot anyway. Also when the
-  /// server had not finished an update or the answer to a screenshot.
+  /// server had not finished an update or the answer to a screenshot, or when
+  /// the connection was too busy to see a whole quiet period.
   KeptChanging
 }
 
@@ -173,9 +174,10 @@ pub fn screenshot(desktop: Desktop) -> Result(Image, Error) {
   })
 }
 
-/// Waits until the screen has been still for `quiet` milliseconds, counted
-/// from the later of this call and the last change, for at most `within`
-/// milliseconds. `Still` means only that nothing was drawn for the quiet
+/// Waits until the screen has been still for `quiet` milliseconds, for at most
+/// `within` milliseconds. The quiet period counts from the last change, and not
+/// before the connection has read this call: only from then on does it ask the
+/// server for changes. `Still` means only that nothing was drawn for the quiet
 /// period: an action that pauses longer than that and draws again is not
 /// covered, so choose `quiet` longer than the pauses you expect. Call it
 /// after an action and before a screenshot, so the screenshot is less
