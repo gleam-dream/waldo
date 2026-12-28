@@ -26,7 +26,7 @@ use desktop <- result.try(waldo.connect(config))
 let supervised = waldo.named(name, 3000)
 
 // 0.2
-use desktop <- result.map(waldo.connect(config.new(host)))
+use desktop <- result.try(waldo.connect(config.new(host)))
 let desktop = waldo.with_timeout(desktop, 3000)
 let supervised = waldo.named(name) |> waldo.with_timeout(3000)
 ```
@@ -55,11 +55,11 @@ let supervised = waldo.named(name) |> waldo.with_timeout(3000)
 waldo.press_keys(desktop, [key.Control, key.Character("s")])
 
 // 0.2
-use s <- result.try(key.character("s"))
-Ok(waldo.press_keys(desktop, [key.control, s]))
+let assert Ok(s) = key.character("s")
+waldo.press_keys(desktop, [key.control, s])
 ```
 
-For a fixed combination, `waldo.press(desktop, "ctrl+s")` is shorter and has not changed. Compare keys with `==` instead of matching on them.
+`let assert` is right for a character that you wrote in the code. For one that comes from data, handle the error. For a fixed combination, `waldo.press(desktop, "ctrl+s")` is shorter and has not changed. Compare keys with `==` instead of matching on them.
 
 `key.character` accepts exactly one code point. `key.Character` used the first one of a longer text and ignored the rest.
 
