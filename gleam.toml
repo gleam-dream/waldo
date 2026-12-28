@@ -6,6 +6,11 @@ licenses = ["Apache-2.0"]
 description = "Connect to a remote desktop over VNC (RFB) and see, point, type and copy from Gleam on the BEAM."
 repository = { type = "github", user = "gleam-dream", repo = "waldo" }
 
+[[documentation.pages]]
+title = "Migrating from 0.1 to 0.2"
+path = "migration.html"
+source = "./docs/MIGRATION.md"
+
 [erlang]
 extra_applications = ["crypto", "ssl"]
 
