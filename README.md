@@ -1,5 +1,7 @@
 # waldo
 
+Upgrading from 0.1? Read the [migration guide](https://github.com/gleam-dream/waldo/blob/main/docs/MIGRATION.md) first.
+
 Control a remote desktop over VNC from Gleam on the BEAM: take screenshots,
 move and click the pointer, type, press key chords, share the clipboard and
 resize the desktop. A waldo is a remote manipulator, hands that work where
